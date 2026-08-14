@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+
+# large regenerable intermediate simulation state (run make_final_results.py to recreate)
+results/*.pkl

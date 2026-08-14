@@ -1,0 +1,321 @@
+"""
+Gradient-Drift Instability (GDI) simulation for the ionospheric E-region (~100 km altitude).
+
+Physical picture
+-----------------
+Local Cartesian frame: x = east, y = north, z = up.
+Magnetic field is taken vertical and downward (appropriate for the high-latitude /
+auroral E-region where the field is nearly vertical):   B = (0, 0, -B0),  B0 > 0.
+Background electric field points south:                 E0 = (0, -E0y, 0), E0y > 0.
+
+At E-region altitudes electrons are strongly magnetized (Omega_e >> nu_en) and drift
+essentially at the ExB velocity, while ions are only weakly magnetized
+(Omega_i ~ nu_in or smaller) and drift close to the collision-dominated mobility
+limit, mostly along E. With E pointing south and B pointing down, the electron ExB
+drift is eastward, so the Hall current (carried by the negatively charged electrons)
+is westward -- consistent with the problem statement.
+
+Model equations
+----------------
+Quasi-neutral, single thin layer (height-integrated "shell" at 100 km), electrostatic.
+For each species s (electrons e, ions i) the steady, linearised perpendicular momentum
+equation gives a mobility tensor M_s (2x2, constant in space because collision
+frequencies and B are taken uniform):
+
+    v_s = M_s . E_perp,          M_s = a_s I + b_s R,      R = [[0, 1], [-1, 0]]
+
+    a_s = alpha_s / (1 + kappa_s^2)
+    b_s = alpha_s * kappa_s / (1 + kappa_s^2)
+    alpha_s = q_s / (m_s nu_s)
+    kappa_s = Omega_s / nu_s,     Omega_s = q_s * B_z / m_s   (signed)
+
+Current density  J = e n (v_i - v_e) = Sigma_P E_perp + Sigma_H (R E_perp)
+    Sigma_P(x,y) = e n(x,y) * (a_i - a_e)      (Pedersen conductivity)
+    Sigma_H(x,y) = e n(x,y) * (b_i - b_e)      (Hall conductivity)
+
+Current continuity div(J) = 0 with E_perp = E0 - grad(phi) reduces (the mixed second
+derivatives from the Hall term cancel identically) to the elliptic equation
+
+    div(Sigma_P grad(phi)) + dSigma_H/dx * dphi/dy - dSigma_H/dy * dphi/dx
+        = E0y * ( dSigma_P/dy + dSigma_H/dx )
+
+which is solved on a 5-point stencil for the polarization potential phi(x,y).
+
+The plasma density is advected with the ION velocity (the standard choice for
+E-region gradient-drift theory, since the slow, weakly-magnetized ions set the
+cross-field drift of the density structure):
+
+    dn/dt + div(n v_i) = 0,   v_i = M_i (E0 - grad(phi))
+
+We simulate in the frame co-moving with the *uniform* background ion drift
+v_i0 = M_i E0 (a pure Galilean shift of the advection equation), so only the
+polarization-driven perturbation velocity  dv_i = v_i - v_i0 = -M_i grad(phi)
+is used to advect n. This keeps the density patch centered in the domain.
+"""
+
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+
+# ----------------------------------------------------------------------------
+# Physical parameters (representative E-region values near 100-110 km altitude)
+# ----------------------------------------------------------------------------
+e_charge = 1.602176634e-19       # C
+m_e = 9.1093837015e-31           # kg
+amu = 1.66053906660e-27          # kg
+m_i = 30.0 * amu                 # kg, representative NO+/O2+ ion mass
+
+B0 = 5.0e-5                      # T, |B| (vertical)
+E0y_mag = 10.0e-3                # V/m, magnitude of southward background field
+
+nu_en = 1.0e5                    # s^-1, electron-neutral collision frequency at ~100 km
+nu_in = 3.0e3                    # s^-1, ion-neutral collision frequency at ~100 km
+
+Bz = -B0                          # field points down
+
+
+def mobility_tensor_coeffs(q, m, nu, Bz):
+    """Return (a_s, b_s): Pedersen-like and Hall-like mobility coefficients
+    such that v_s = a_s * E + b_s * R @ E,  R = [[0,1],[-1,0]]."""
+    Omega = q * Bz / m            # signed cyclotron frequency
+    kappa = Omega / nu
+    alpha = q / (m * nu)
+    denom = 1.0 + kappa**2
+    a = alpha / denom
+    b = alpha * kappa / denom
+    return a, b, kappa, Omega
+
+
+a_e, b_e, kappa_e, Omega_e = mobility_tensor_coeffs(-e_charge, m_e, nu_en, Bz)
+a_i, b_i, kappa_i, Omega_i = mobility_tensor_coeffs(+e_charge, m_i, nu_in, Bz)
+
+A_coeff = a_i - a_e   # Pedersen mobility difference  -> Sigma_P = e n A_coeff
+Bc_coeff = b_i - b_e  # Hall mobility difference      -> Sigma_H = e n Bc_coeff
+
+R = np.array([[0.0, 1.0], [-1.0, 0.0]])
+M_e = a_e * np.eye(2) + b_e * R
+M_i = a_i * np.eye(2) + b_i * R
+
+E0_vec = np.array([0.0, -E0y_mag])   # southward
+v_e0 = M_e @ E0_vec                   # background electron drift (~ExB, eastward)
+v_i0 = M_i @ E0_vec                   # background ion drift (mobility-limited)
+
+
+def print_parameter_summary():
+    print("=== E-region plasma parameters (representative, ~100-110 km) ===")
+    print(f"B0 = {B0*1e9:.0f} nT (vertical, downward)")
+    print(f"E0 = {E0y_mag*1e3:.0f} mV/m (southward)")
+    print(f"Omega_e = {Omega_e:.3e} rad/s, nu_en = {nu_en:.3e} 1/s, kappa_e = {kappa_e:.3e}")
+    print(f"Omega_i = {Omega_i:.3e} rad/s, nu_in = {nu_in:.3e} 1/s, kappa_i = {kappa_i:.3e}")
+    print(f"background electron drift v_e0 = {v_e0} m/s  (|v_e0| = {np.linalg.norm(v_e0):.1f} m/s)")
+    print(f"background ion drift      v_i0 = {v_i0} m/s  (|v_i0| = {np.linalg.norm(v_i0):.1f} m/s)")
+    print(f"Pedersen mobility diff  A = {A_coeff:.4e} m^2/(V s)")
+    print(f"Hall mobility diff     Bc = {Bc_coeff:.4e} m^2/(V s)")
+
+
+# ----------------------------------------------------------------------------
+# Grid
+# ----------------------------------------------------------------------------
+class Grid:
+    def __init__(self, Lx, Ly, Nx, Ny):
+        self.Lx, self.Ly = Lx, Ly
+        self.Nx, self.Ny = Nx, Ny
+        self.dx = Lx / (Nx - 1)
+        self.dy = Ly / (Ny - 1)
+        self.x = np.linspace(-Lx / 2, Lx / 2, Nx)
+        self.y = np.linspace(-Ly / 2, Ly / 2, Ny)
+        self.X, self.Y = np.meshgrid(self.x, self.y, indexing="ij")  # shape (Nx, Ny)
+
+    def idx(self, i, j):
+        return i * self.Ny + j
+
+
+# ----------------------------------------------------------------------------
+# Elliptic solver for the polarization potential phi
+# ----------------------------------------------------------------------------
+def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
+    """Solve div(J) = 0 for the polarization potential phi, with
+    J = Sigma_P E_perp + Sigma_H (R E_perp),  E_perp = E0 - grad(phi),
+    Sigma_P = e n A_coeff, Sigma_H = e n Bc_coeff, R = [[0,1],[-1,0]],
+    and phi = 0 on the domain boundary.
+
+    Discretization: a face-centered, flux-conservative finite-volume scheme.
+    At each cell face the flux J is built directly from Sigma_P, Sigma_H
+    (face-averaged) and E_perp (the component normal to the face is exact;
+    the tangential component is the average of the two neighboring
+    cell-centered central differences). This is the standard, robust way to
+    discretize an anisotropic (Pedersen+Hall) conductivity tensor and does not
+    rely on analytically cancelling mixed derivatives, so it stays accurate
+    and stable even when Sigma_H >> Sigma_P (Hall-dominated E-region).
+    """
+    Nx, Ny = grid.Nx, grid.Ny
+    dx, dy = grid.dx, grid.dy
+    E0x, E0y = E0_full
+
+    Sigma_P = e_charge * n * A_coeff
+    Sigma_H = e_charge * n * Bc_coeff
+
+    ID = np.arange(Nx * Ny).reshape(Nx, Ny)
+
+    def nb(di, dj):
+        """ID array of the neighbor at offset (di,dj) for every interior point."""
+        return ID[1 + di:Nx - 1 + di, 1 + dj:Ny - 1 + dj]
+
+    id00 = nb(0, 0)
+    id_p0, id_m0 = nb(1, 0), nb(-1, 0)
+    id_0p, id_0m = nb(0, 1), nb(0, -1)
+    id_pp, id_pm = nb(1, 1), nb(1, -1)
+    id_mp, id_mm = nb(-1, 1), nb(-1, -1)
+
+    coef = {}   # (di,dj) -> coefficient array (shape of interior points)
+
+    def add(offset, arr):
+        coef[offset] = coef.get(offset, 0.0) + arr
+
+    Sc = Sigma_P[1:-1, 1:-1]
+    Hc = Sigma_H[1:-1, 1:-1]
+    const = np.zeros_like(Sc)  # accumulates the E0-driven constant part (-> moves to RHS)
+
+    # ---------------- x-faces: i+1/2 and i-1/2 (contribute /dx) ----------------
+    for sign, sgn_name in [(+1, "p"), (-1, "m")]:
+        SPf = 0.5 * (Sc + Sigma_P[1 + sign:Nx - 1 + sign, 1:-1])
+        SHf = 0.5 * (Hc + Sigma_H[1 + sign:Nx - 1 + sign, 1:-1])
+        # Ex at this x-face: exact one-sided difference
+        #   sign=+1 (i+1/2): Ex = E0x - (phi[i+1,j]-phi[i,j])/dx
+        #   sign=-1 (i-1/2): Ex = E0x - (phi[i,j]-phi[i-1,j])/dx
+        # Ey at this x-face: average of central dphidy at the two flanking cells
+        s = sign
+        w = s / dx  # overall sign for how this face enters the divergence at (i,j): (F_ip - F_im)/dx
+        # Jx_face = SPf*Ex_face + SHf*Ey_face
+        # --- Ex_face part ---
+        add((0, 0), -w * SPf * (-s / dx))
+        add((s, 0), -w * SPf * (s / dx))
+        const += w * SPf * E0x
+        # --- Ey_face part: 0.5*[central dphidy at (0,0) + central dphidy at (s,0)] ---
+        add((0, 1), -w * SHf * 0.5 * (1.0 / (2 * dy)))
+        add((0, -1), -w * SHf * 0.5 * (-1.0 / (2 * dy)))
+        add((s, 1), -w * SHf * 0.5 * (1.0 / (2 * dy)))
+        add((s, -1), -w * SHf * 0.5 * (-1.0 / (2 * dy)))
+        const += w * SHf * E0y
+
+    # ---------------- y-faces: j+1/2 and j-1/2 (contribute /dy) ----------------
+    for sign, sgn_name in [(+1, "p"), (-1, "m")]:
+        SPf = 0.5 * (Sc + Sigma_P[1:-1, 1 + sign:Ny - 1 + sign])
+        SHf = 0.5 * (Hc + Sigma_H[1:-1, 1 + sign:Ny - 1 + sign])
+        s = sign
+        w = s / dy
+        # Jy_face = SPf*Ey_face - SHf*Ex_face
+        # --- Ey_face part: exact ---
+        add((0, 0), -w * SPf * (-s / dy))
+        add((0, s), -w * SPf * (s / dy))
+        const += w * SPf * E0y
+        # --- Ex_face part: average of central dphidx at (0,0) and (0,s) ---
+        #     (central dphidx has no (0,0) term: (phi[i+1,j]-phi[i-1,j])/(2dx))
+        add((1, 0), +w * SHf * 0.5 * (1.0 / (2 * dx)))
+        add((-1, 0), +w * SHf * 0.5 * (-1.0 / (2 * dx)))
+        add((1, s), +w * SHf * 0.5 * (1.0 / (2 * dx)))
+        add((-1, s), +w * SHf * 0.5 * (-1.0 / (2 * dx)))
+        const -= w * SHf * E0x
+
+    ID_c = ID[1:-1, 1:-1]
+    rows_list, cols_list, vals_list = [], [], []
+    for (di, dj), arr in coef.items():
+        rows_list.append(ID_c.ravel())
+        cols_list.append(nb(di, dj).ravel())
+        vals_list.append(arr.ravel())
+    rows = np.concatenate(rows_list)
+    cols = np.concatenate(cols_list)
+    vals = np.concatenate(vals_list)
+
+    b = np.zeros(Nx * Ny)
+    b[ID_c.ravel()] = -const.ravel()
+
+    # ---- boundary rows: Dirichlet phi = 0 (scale matched to interior for conditioning) ----
+    diag_scale = np.mean(Sigma_P) * (1.0 / dx**2 + 1.0 / dy**2)
+    boundary_mask = np.ones((Nx, Ny), dtype=bool)
+    boundary_mask[1:-1, 1:-1] = False
+    bnd_ids = ID[boundary_mask]
+    rows = np.concatenate([rows, bnd_ids])
+    cols = np.concatenate([cols, bnd_ids])
+    vals = np.concatenate([vals, np.full(bnd_ids.shape, diag_scale, dtype=float)])
+
+    L = sp.csr_matrix((vals, (rows, cols)), shape=(Nx * Ny, Nx * Ny))
+    phi_flat = spla.spsolve(L, b)
+    phi = phi_flat.reshape(Nx, Ny)
+    return phi, Sigma_P, Sigma_H
+
+
+def efield_from_potential(grid, phi, E0_vec):
+    dx, dy = grid.dx, grid.dy
+    dphidx = np.gradient(phi, dx, axis=0)
+    dphidy = np.gradient(phi, dy, axis=1)
+    Ex = E0_vec[0] - dphidx
+    Ey = E0_vec[1] - dphidy
+    return Ex, Ey
+
+
+# ----------------------------------------------------------------------------
+# Advection (finite-volume, 2nd-order MUSCL with a minmod limiter) for
+# dn/dt + div(n * dv) = 0
+# ----------------------------------------------------------------------------
+def _minmod(a, b):
+    out = np.zeros_like(a)
+    same_sign = (a * b) > 0
+    out[same_sign] = np.sign(a[same_sign]) * np.minimum(np.abs(a[same_sign]), np.abs(b[same_sign]))
+    return out
+
+
+def advect_step(grid, n, vx, vy, dt, D=0.0):
+    """First-order upwind is far too diffusive for tracking a slowly-growing
+    instability: its numerical diffusion coefficient (~|v| dx / 2) can easily
+    exceed the physical growth rate and damp the mode we are trying to see grow.
+    A MUSCL (minmod-limited) linear reconstruction gives 2nd-order accuracy in
+    smooth regions (numerical diffusion suppressed by an extra factor ~dx)
+    while remaining monotonic (TVD) and unconditionally upwind-stable."""
+    dx, dy = grid.dx, grid.dy
+
+    dxm = (n[1:-1, :] - n[:-2, :]) / dx
+    dxp = (n[2:, :] - n[1:-1, :]) / dx
+    slope_x = np.zeros_like(n)
+    slope_x[1:-1, :] = _minmod(dxm, dxp)
+
+    dym = (n[:, 1:-1] - n[:, :-2]) / dy
+    dyp = (n[:, 2:] - n[:, 1:-1]) / dy
+    slope_y = np.zeros_like(n)
+    slope_y[:, 1:-1] = _minmod(dym, dyp)
+
+    # x-faces at i+1/2: left state extrapolated from cell i, right state from cell i+1
+    nL_x = n[:-1, :] + 0.5 * dx * slope_x[:-1, :]
+    nR_x = n[1:, :] - 0.5 * dx * slope_x[1:, :]
+    vx_face = 0.5 * (vx[:-1, :] + vx[1:, :])
+    Fx = np.where(vx_face >= 0, vx_face * nL_x, vx_face * nR_x)
+
+    # y-faces at j+1/2
+    nL_y = n[:, :-1] + 0.5 * dy * slope_y[:, :-1]
+    nR_y = n[:, 1:] - 0.5 * dy * slope_y[:, 1:]
+    vy_face = 0.5 * (vy[:, :-1] + vy[:, 1:])
+    Fy = np.where(vy_face >= 0, vy_face * nL_y, vy_face * nR_y)
+
+    dndt = np.zeros_like(n)
+    dndt[1:-1, :] += -(Fx[1:, :] - Fx[:-1, :]) / dx
+    dndt[:, 1:-1] += -(Fy[:, 1:] - Fy[:, :-1]) / dy
+
+    if D > 0.0:
+        lap = (
+            (np.roll(n, -1, axis=0) - 2 * n + np.roll(n, 1, axis=0)) / dx**2
+            + (np.roll(n, -1, axis=1) - 2 * n + np.roll(n, 1, axis=1)) / dy**2
+        )
+        dndt += D * lap
+
+    n_new = n + dt * dndt
+    # fixed background density at the domain boundary
+    n_new[0, :] = n[0, :]
+    n_new[-1, :] = n[-1, :]
+    n_new[:, 0] = n[:, 0]
+    n_new[:, -1] = n[:, -1]
+    return n_new
+
+
+if __name__ == "__main__":
+    print_parameter_summary()
