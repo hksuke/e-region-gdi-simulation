@@ -15,7 +15,12 @@ import gdi_simulation as gdi
 
 
 def initial_density(grid, n0, dn, patch_half_x, patch_half_y, edge_width,
-                     perturb_amp, perturb_wavelength, seed=0):
+                     perturb_amp, perturb_wavelength, seed=0,
+                     broadband_amp=0.0, broadband_lmin=2.0e3, broadband_lmax=40.0e3):
+    """broadband_amp > 0 adds, on both edges, a sum of sinusoidal ripples with
+    wavelengths Lx/m in [broadband_lmin, broadband_lmax] and fixed random phases
+    (RMS displacement broadband_amp). It is identical on every grid, so runs at
+    different resolutions start from the same smooth initial condition."""
     rng = np.random.default_rng(seed)
     phase_s = rng.uniform(0, 2 * np.pi)
     phase_n = rng.uniform(0, 2 * np.pi)
@@ -23,6 +28,15 @@ def initial_density(grid, n0, dn, patch_half_x, patch_half_y, edge_width,
     k = 2 * np.pi / perturb_wavelength
     y_south = -patch_half_y + perturb_amp * np.sin(k * grid.x + phase_s)
     y_north = patch_half_y + perturb_amp * np.sin(k * grid.x + phase_n)
+
+    if broadband_amp > 0.0:
+        Lx = grid.Lx
+        ms = [m for m in range(1, 10000) if broadband_lmin <= Lx / m <= broadband_lmax]
+        a = broadband_amp * np.sqrt(2.0 / len(ms))
+        for m in ms:
+            km = 2 * np.pi * m / Lx
+            y_south = y_south + a * np.sin(km * grid.x + rng.uniform(0, 2 * np.pi))
+            y_north = y_north + a * np.sin(km * grid.x + rng.uniform(0, 2 * np.pi))
 
     fx = 0.5 * (np.tanh((grid.x + patch_half_x) / edge_width)
                 - np.tanh((grid.x - patch_half_x) / edge_width))
@@ -87,9 +101,10 @@ def edge_diagnostics(grid, n, n0, dn, patch_half_x, side, k):
     return amp_k, mean, rms
 
 
-def ion_velocity(grid, n, frame_velocity=(0.0, 0.0)):
+def ion_velocity(grid, n, frame_velocity=(0.0, 0.0), sigma_ext=0.0):
     """Self-consistent ion velocity for density n, minus a constant frame velocity."""
-    phi, _, _ = gdi.build_and_solve_potential(grid, n, gdi.A_coeff, gdi.Bc_coeff, gdi.E0_vec)
+    phi, _, _ = gdi.build_and_solve_potential(grid, n, gdi.A_coeff, gdi.Bc_coeff, gdi.E0_vec,
+                                              sigma_ext=sigma_ext)
     Ex, Ey = gdi.efield_from_potential(grid, phi, gdi.E0_vec)
     M = gdi.M_i
     vx = M[0, 0] * Ex + M[0, 1] * Ey - frame_velocity[0]
@@ -100,7 +115,8 @@ def ion_velocity(grid, n, frame_velocity=(0.0, 0.0)):
 def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
         snapshot_dt=400.0, cfl=0.4, dt_max=2.0, D_diff=5.0, verbose=True,
         patch_half_x=50.0e3, patch_half_y=50.0e3, frame="lab", integrator="rk2",
-        periodic_x=False):
+        periodic_x=False, ext_ratio=0.0, lambda_cut=None, D4=None,
+        broadband_amp=0.0, edge_width=None):
     """Density is advected with the ion velocity (equivalent to the electron
     continuity equation given div J = 0, and numerically much better behaved).
 
@@ -114,20 +130,46 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
                  propagating GDI modes, NOTE.md 10.3; kept for comparison only).
     dt_max     : time-step cap [s]; must resolve the growth/oscillation time
                  (~1/0.1 s at the grid scale).
+    ext_ratio  : external (F-region/magnetospheric) Pedersen conductivity in
+                 units of the background E-layer Pedersen conductivity
+                 e*n0*A (0 = isolated E layer). Shorts out polarization and
+                 weakens GDI; it does NOT make the patch ExB-drift -- with
+                 strong shorting the patch moves with the ions (NOTE.md 11.1).
+    lambda_cut : explicit short-wavelength cutoff [m]. The hyperdiffusion D4 is
+                 chosen (from linear theory of the north edge of this patch) so
+                 that GDI at lambda_cut is marginal. Resolve it with >= ~8 cells.
+    D4         : hyperdiffusion coefficient [m^4/s]; overrides lambda_cut.
     """
     grid = gdi.Grid(Lx, Ly, Nx, Ny, periodic_x=periodic_x)
 
     n0 = 2.0e10     # background electron density, m^-3
     dn = 8.0e10     # density enhancement inside the patch
-    edge_width = max(5.0e3, 2.5 * grid.dx)  # smoothing width, resolved by >=2.5 cells
+    if edge_width is None:
+        edge_width = max(5.0e3, 2.5 * grid.dx)  # smoothing width, resolved by >=2.5 cells
     perturb_amp = 1.0e3   # 1.0 km amplitude ripple on the edges
     perturb_wavelength = 10.0e3  # 10 km ripple wavelength on the north/south edges
     k_target = 2 * np.pi / perturb_wavelength
 
     n, y_south0, y_north0 = initial_density(
         grid, n0, dn, patch_half_x, patch_half_y, edge_width,
-        perturb_amp, perturb_wavelength, seed=1,
+        perturb_amp, perturb_wavelength, seed=1, broadband_amp=broadband_amp,
     )
+
+    sigma_ext = ext_ratio * gdi.e_charge * n0 * gdi.A_coeff
+
+    if D4 is None:
+        D4 = 0.0
+        if lambda_cut is not None:
+            import linear_theory as lt
+            yw, nw, dnw, Eyw = lt.edge_window(n0, dn, edge_width, patch_half_y, Ly,
+                                              dy=min(100.0, lambda_cut / 40),
+                                              s_ext=sigma_ext / gdi.e_charge)
+            D4 = lt.hyperdiffusion_for_cutoff(yw, nw, dnw, lambda_cut, D=D_diff,
+                                              s_ext=sigma_ext / gdi.e_charge, Ey=Eyw)
+    if verbose:
+        print(f"hyperdiffusion D4 = {D4:.3e} m^4/s"
+              + (f" (cutoff lambda = {lambda_cut/1e3:.2f} km, "
+                 f"{lambda_cut/grid.dx:.1f} cells)" if lambda_cut else ""))
 
     if frame == "lab":
         frame_velocity = np.zeros(2)
@@ -140,11 +182,12 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
 
     def advance(n, vx, vy, dt):
         n1 = np.clip(gdi.advect_step(grid, n, vx, vy, dt, D=D_diff), 1e8, None)
-        if integrator == "euler":
-            return n1
-        vx1, vy1, _ = ion_velocity(grid, n1, frame_velocity)
-        n2 = np.clip(gdi.advect_step(grid, n1, vx1, vy1, dt, D=D_diff), 1e8, None)
-        return 0.5 * (n + n2)
+        if integrator == "rk2":
+            vx1, vy1, _ = ion_velocity(grid, n1, frame_velocity, sigma_ext)
+            n2 = np.clip(gdi.advect_step(grid, n1, vx1, vy1, dt, D=D_diff), 1e8, None)
+            n1 = 0.5 * (n + n2)
+        # hyperdiffusion as a separate implicit (Lie-split) step
+        return gdi.hyperdiffuse(grid, n1, dt, D4)
 
     diag = {key: [] for key in ("t", "ampN", "ampS", "meanN", "meanS", "rmsN", "rmsS")}
     snapshots = []
@@ -162,10 +205,13 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
     step = 0
     t_wall0 = time.time()
     while t < total_time - 1e-9:
-        vx, vy, phi = ion_velocity(grid, n, frame_velocity)
+        vx, vy, phi = ion_velocity(grid, n, frame_velocity, sigma_ext)
 
         vmax = max(np.max(np.abs(vx)), np.max(np.abs(vy)), 1e-6)
-        dt = min(cfl * min(grid.dx, grid.dy) / vmax, dt_max, total_time - t)
+        dt_cfl = cfl * min(grid.dx, grid.dy) / vmax
+        # dt = dt_max / 2^m keeps dt on a few discrete values (cached LU for D4)
+        dt = dt_max / 2.0 ** max(0, int(np.ceil(np.log2(dt_max / dt_cfl))))
+        dt = min(dt, total_time - t)
 
         if t >= next_snap - 1e-9:
             aN, aS, mN, mS = record(t, n, phi)
@@ -179,7 +225,7 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
         t += dt
         step += 1
 
-    _, _, phi = ion_velocity(grid, n, frame_velocity)
+    _, _, phi = ion_velocity(grid, n, frame_velocity, sigma_ext)
     record(t, n, phi)
     if verbose:
         print(f"Done: {step} steps, wall time {time.time()-t_wall0:.1f}s")
@@ -190,6 +236,7 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
         perturb_amp=perturb_amp, perturb_wavelength=perturb_wavelength,
         k_target=k_target, y_south0=y_south0, y_north0=y_north0,
         frame=frame, frame_velocity=frame_velocity, integrator=integrator,
+        ext_ratio=ext_ratio, D4=D4, lambda_cut=lambda_cut,
         D_diff=D_diff, snapshots=snapshots,
         diag={key: np.array(val) for key, val in diag.items()},
     )

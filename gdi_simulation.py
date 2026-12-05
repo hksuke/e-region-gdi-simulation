@@ -135,11 +135,16 @@ class Grid:
 # ----------------------------------------------------------------------------
 # Elliptic solver for the polarization potential phi
 # ----------------------------------------------------------------------------
-def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
+def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full, sigma_ext=0.0):
     """Solve div(J) = 0 for the polarization potential phi, with
     J = Sigma_P E_perp + Sigma_H (R E_perp),  E_perp = E0 - grad(phi),
     Sigma_P = e n A_coeff, Sigma_H = e n Bc_coeff, R = [[0,1],[-1,0]],
     and phi = 0 on the domain boundary.
+
+    sigma_ext: spatially uniform external Pedersen conductivity [S/m] added in
+    parallel to the E-layer Pedersen conductivity. It represents the F region /
+    magnetosphere coupled along equipotential field lines: it closes current
+    (shorting out polarization) but carries no E-region density.
 
     Discretization: a face-centered, flux-conservative finite-volume scheme.
     At each cell face the flux J is built directly from Sigma_P, Sigma_H
@@ -154,7 +159,7 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
     dx, dy = grid.dx, grid.dy
     E0x, E0y = E0_full
 
-    Sigma_P = e_charge * n * A_coeff
+    Sigma_P = e_charge * n * A_coeff + sigma_ext
     Sigma_H = e_charge * n * Bc_coeff
 
     ID = np.arange(Nx * Ny).reshape(Nx, Ny)
@@ -338,6 +343,47 @@ def advect_step(grid, n, vx, vy, dt, D=0.0):
     n_new[:, 0] = n[:, 0]
     n_new[:, -1] = n[:, -1]
     return n_new
+
+
+# ----------------------------------------------------------------------------
+# Hyperdiffusion (explicit short-wavelength cutoff), implicit:  dn/dt = -D4 lap^2 n
+# ----------------------------------------------------------------------------
+_hyper_cache = {}
+
+
+def hyperdiffuse(grid, n, dt, D4):
+    """One backward-Euler step of dn/dt = -D4 lap^2 n (zero-flux in y and in
+    non-periodic x). Unconditionally stable; the LU factorization of
+    (I + dt D4 lap^2) is cached, so keep dt fixed between calls for speed.
+
+    This is a subgrid model, not E-region physics: it sets a cutoff wavelength
+    below which GDI cannot grow (see linear_theory.hyperdiffusion_for_cutoff),
+    so that the cutoff scale -- rather than the grid -- controls the smallest
+    structures and the nonlinear stage can converge with resolution."""
+    if D4 <= 0.0:
+        return n
+    Nx, Ny = grid.Nx, grid.Ny
+    periodic = getattr(grid, "periodic_x", False)
+    key = (Nx, Ny, grid.dx, grid.dy, periodic, float(dt), float(D4))
+    lu = _hyper_cache.get(key)
+    if lu is None:
+        def lap1d(N, h, per):
+            L = sp.diags([np.ones(N - 1), -2.0 * np.ones(N), np.ones(N - 1)], [-1, 0, 1],
+                         format="lil")
+            if per:
+                L[0, N - 1] = 1.0
+                L[N - 1, 0] = 1.0
+            else:
+                L[0, 0] = -1.0
+                L[N - 1, N - 1] = -1.0
+            return (L / h**2).tocsr()
+        # index i*Ny + j matches n.ravel() for n of shape (Nx, Ny)
+        L = (sp.kron(lap1d(Nx, grid.dx, periodic), sp.identity(Ny))
+             + sp.kron(sp.identity(Nx), lap1d(Ny, grid.dy, False)))
+        lu = spla.splu((sp.identity(Nx * Ny) + dt * D4 * (L @ L)).tocsc())
+        _hyper_cache.clear()
+        _hyper_cache[key] = lu
+    return lu.solve(n.ravel()).reshape(n.shape)
 
 
 if __name__ == "__main__":

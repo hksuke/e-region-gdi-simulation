@@ -69,6 +69,23 @@ shorting out this polarization, which is outside a 2-D single-layer model.
 (Earlier versions added a rigid `v_E×B t` shift in the figures; that was
 inconsistent with the model and has been removed.)
 
+An optional uniform **external Pedersen conductance** (`run(ext_ratio=...)`,
+in units of the background E-layer Pedersen conductivity) represents the F
+region / magnetosphere coupled along field lines. It shorts out the
+polarization and weakens GDI (growth almost vanishes for `ext_ratio ≳ 20`), but
+it does **not** make the patch `E×B`-drift: with strong shorting the density,
+which follows ion continuity, moves with the background ion drift (~11 m/s
+south).
+
+### Short-wavelength cutoff (subgrid model)
+
+`run(lambda_cut=...)` adds an implicit hyperdiffusion `-D4 ∇⁴n`. `D4` is set
+from linear theory so that GDI is exactly marginal at `λ_c`: shorter scales
+are damped, and growth at `λ ≫ λ_c` is barely changed (−3 % at 10 km for
+`λ_c = 2 km`). With it, the nonlinear stage converges with resolution
+(`convergence_test.py`); without it, grid-scale structure keeps growing as the
+grid is refined. Resolve `λ_c` with at least about 8 cells.
+
 ## Setup
 
 A 100 km (north-south) × 200 km (east-west) density-enhanced patch (smoothed
@@ -114,6 +131,7 @@ at the seeded 10 km wavenumber (bulk edge motion excluded).
 | `make_figures.py` | Loads the pickle and produces the snapshot panel, growth-rate plot, and animation in `results/`. |
 | `linear_theory.py` | Nonlocal linear eigenvalue / initial-value solver for exactly the same model equations (x-uniform equilibrium). |
 | `verify_linear.py` | Linear-regime test of the 2-D code (x-periodic slab) against `linear_theory.py`. |
+| `convergence_test.py` | Nonlinear-stage resolution convergence test with/without the short-wavelength cutoff. |
 
 ## Running it
 
@@ -132,8 +150,7 @@ at the top of `gdi_simulation.py` / as arguments to `run_gdi.run(...)`.
 This is a first-look, single-layer (thin shell) 2-D model: no field-aligned
 structure, no chemistry/recombination, and representative (not event-specific)
 E-region collision frequencies. In this model the GDI growth rate levels off at
-~0.15 s⁻¹ for λ ≲ 3 km and has no short-wavelength cutoff at resolvable scales
-(the D = 6 m²/s diffusion is far too weak to supply one). Grid-scale modes
-therefore grow as fast as any other, and the nonlinear stage cannot converge with
-resolution until a physical cutoff (e.g. ambipolar diffusion) is added. See
-`NOTE.md` §10 for the full verification.
+~0.1 s⁻¹ for λ ≲ 3 km and has no physical short-wavelength cutoff at resolvable
+scales: the physical (ambipolar) cutoff is ~100 m. Use `lambda_cut` (a subgrid
+model) for nonlinear runs. The production run shown above uses dx = 1.5 km and
+no cutoff, so its nonlinear stage is grid-dependent. See `NOTE.md` §10–11.

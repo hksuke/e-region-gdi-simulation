@@ -45,37 +45,56 @@ Bc = gdi.Bc_coeff
 beta = (gdi.a_i * gdi.b_e - gdi.b_i * gdi.a_e) / A
 
 
-def equilibrium_Ey(y, n, E0y):
-    """Ey(y) = C/(A n) with int(Ey - E0y) dy = 0 over [y0, y1]."""
-    inv = 1.0 / (A * n)
+def equilibrium_Ey(y, n, E0y, s_ext=0.0):
+    """Ey(y) = C/(A n + s_ext) with int(Ey - E0y) dy = 0 over [y0, y1]."""
+    inv = 1.0 / (A * n + s_ext)
     C = E0y * (y[-1] - y[0]) / np.trapezoid(inv, y)
     return C * inv
 
 
-def growth_spectrum(y, n, dndy, k, E0y=gdi.E0_vec[1], D=0.0):
+def growth_spectrum(y, n, dndy, k, E0y=gdi.E0_vec[1], D=0.0, D4=0.0, s_ext=0.0, Ey=None):
     """Return eigenvalues s (lab frame, exp(ikx+st)) and eigenvectors (dn on the
-    interior grid) for wavenumber k. y must be uniform."""
+    interior grid) for wavenumber k. y must be uniform.
+
+    D     : 2nd-order diffusion coefficient [m^2/s]
+    D4    : hyperdiffusion coefficient [m^4/s] (term -D4 lap^2 n)
+    Ey    : equilibrium Ey on y (optional). Pass it to solve on a sub-window
+            of a larger domain (e.g. around one edge), with Ey computed by
+            equilibrium_Ey on the full domain.
+    s_ext : external Pedersen conductivity divided by e (sigma_ext/e), i.e.
+            Sigma_P = e (A n + s_ext). With s_ext != 0 the ion/current derivative
+            terms no longer cancel completely:
+              s dn = -i k beta Ey dn + i k beta n' L^-1 K dn
+                     - (a_i/A) s_ext (k^2 - d^2/dy^2) L^-1 K dn + diffusion
+    """
     dy = y[1] - y[0]
-    Ey = equilibrium_Ey(y, n, E0y)
+    if Ey is None:
+        Ey = equilibrium_Ey(y, n, E0y, s_ext)
     m = len(y) - 2                      # interior unknowns
     ni, npi, Eyi = n[1:-1], dndy[1:-1], Ey[1:-1]
-    nh = 0.5 * (n[1:] + n[:-1])        # n at half points j+1/2, length N-1
+    sig = A * n + s_ext
+    sh = 0.5 * (sig[1:] + sig[:-1])    # at half points j+1/2, length N-1
 
-    # L = A [n k^2 - d/dy n d/dy] + i k Bc n'
-    main = A * (ni * k**2 + (nh[1:] + nh[:-1]) / dy**2) + 1j * k * Bc * npi
-    off_up = -A * nh[1:-1] / dy**2
+    # L = [sig k^2 - d/dy sig d/dy] + i k Bc n'
+    main = sig[1:-1] * k**2 + (sh[1:] + sh[:-1]) / dy**2 + 1j * k * Bc * npi
+    off_up = -sh[1:-1] / dy**2
     L = np.diag(main.astype(complex)) + np.diag(off_up, 1) + np.diag(off_up, -1)
 
     # K = i k Bc Ey + A d/dy (Ey .)   (central difference)
     K = np.diag((1j * k * Bc * Eyi).astype(complex))
     K += np.diag(A * Eyi[1:] / (2 * dy), 1) - np.diag(A * Eyi[:-1] / (2 * dy), -1)
 
+    lap = (np.diag(np.full(m, -2.0)) + np.diag(np.ones(m - 1), 1)
+           + np.diag(np.ones(m - 1), -1)) / dy**2 - k**2 * np.eye(m)   # d^2/dy^2 - k^2
+
     LinvK = np.linalg.solve(L, K)
     M = -1j * k * beta * (np.diag(Eyi) - npi[:, None] * LinvK)
+    if s_ext != 0.0:
+        M = M + (gdi.a_i / A) * s_ext * (lap @ LinvK)
     if D > 0:
-        lap = (np.diag(np.full(m, -2.0)) + np.diag(np.ones(m - 1), 1)
-               + np.diag(np.ones(m - 1), -1)) / dy**2
-        M = M + D * (lap - k**2 * np.eye(m))
+        M = M + D * lap
+    if D4 > 0:
+        M = M - D4 * (lap @ lap)
     s, vec = sla.eig(M)
     return s, vec, Ey
 
@@ -84,6 +103,38 @@ def most_unstable(y, n, dndy, k, **kw):
     s, vec, Ey = growth_spectrum(y, n, dndy, k, **kw)
     i = np.argmax(s.real)
     return s[i], vec[:, i], Ey
+
+
+def hyperdiffusion_for_cutoff(y, n, dndy, lambda_cut, D=0.0, s_ext=0.0, Ey=None, tol=1e-3):
+    """Hyperdiffusion coefficient D4 [m^4/s] that makes the most unstable linear
+    mode at wavelength lambda_cut exactly marginal (gamma = 0) for the given
+    equilibrium. Shorter wavelengths are then damped (~k^4) and wavelengths
+    well above lambda_cut are barely affected (~(lambda_cut/lambda)^4)."""
+    k = 2 * np.pi / lambda_cut
+    g0 = most_unstable(y, n, dndy, k, D=D, s_ext=s_ext, Ey=Ey)[0].real
+    if g0 <= 0:
+        return 0.0
+    lo, hi = 0.0, 4 * g0 / k**4          # gamma(hi) < 0 since y-structure adds damping
+    while most_unstable(y, n, dndy, k, D=D, D4=hi, s_ext=s_ext, Ey=Ey)[0].real > 0:
+        hi *= 2
+    while hi - lo > tol * hi:
+        mid = 0.5 * (lo + hi)
+        if most_unstable(y, n, dndy, k, D=D, D4=mid, s_ext=s_ext, Ey=Ey)[0].real > 0:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def edge_window(n0, dn, w, half, Ly, lo=20e3, hi=80e3, dy=50.0, s_ext=0.0):
+    """Slab profile restricted to a window around the NORTH edge, with the
+    equilibrium Ey taken from the full domain [-Ly/2, Ly/2]."""
+    yf = np.linspace(-Ly / 2, Ly / 2, 20001)
+    nf, _ = slab_profile(yf, n0, dn, w, half)
+    Eyf = equilibrium_Ey(yf, nf, gdi.E0_vec[1], s_ext)
+    y = np.arange(lo, hi + dy / 2, dy)
+    n, dndy = slab_profile(y, n0, dn, w, half)
+    return y, n, dndy, np.interp(y, yf, Eyf)
 
 
 def local_growth(n, dndy, k, Ey):
