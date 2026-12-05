@@ -50,6 +50,7 @@ lab frame, SSP-RK2). x may be periodic (Grid(..., periodic_x=True)).
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
+import scipy.fft as sfft
 
 
 # ----------------------------------------------------------------------------
@@ -257,9 +258,50 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full, sigma_ext=0.0
     vals = np.concatenate([vals, np.full(bnd_ids.shape, diag_scale, dtype=float)])
 
     L = sp.csr_matrix((vals, (rows, cols)), shape=(Nx * Ny, Nx * Ny))
-    phi_flat = spla.spsolve(L, b)
+    phi_flat = _solve_reusing_lu(L, b, key=(Nx, Ny, periodic))
     phi = phi_flat.reshape(Nx, Ny)
     return phi, Sigma_P, Sigma_H
+
+
+# ----------------------------------------------------------------------------
+# Linear solver: BiCGSTAB preconditioned with the LU factors of an earlier matrix
+# ----------------------------------------------------------------------------
+# The density (hence the matrix) changes little from one solve to the next, so
+# the exact LU of a recent matrix is an almost perfect preconditioner: BiCGSTAB
+# converges in a few iterations, each costing two pairs of triangular solves
+# (~1/30 of a factorization each). The factorization is refreshed whenever it
+# needs more than SOLVER_MAX_ITS iterations (or fails).
+SOLVER_RTOL = 1e-8
+SOLVER_MAX_ITS = 8
+_lu_cache = {}
+solver_stats = {"factorizations": 0, "solves": 0, "iterations": 0}
+
+
+def _solve_reusing_lu(L, b, key):
+    solver_stats["solves"] += 1
+    c = _lu_cache.get(key)
+    if c is not None:
+        lu, x0 = c
+        its = [0]
+
+        def count(_):
+            its[0] += 1
+        x, info = spla.bicgstab(L, b, x0=x0, M=spla.LinearOperator(L.shape, lu.solve, dtype=float),
+                                rtol=SOLVER_RTOL, atol=0.0, maxiter=4 * SOLVER_MAX_ITS,
+                                callback=count)
+        solver_stats["iterations"] += its[0]
+        if info == 0:
+            if its[0] > SOLVER_MAX_ITS:
+                _lu_cache.pop(key)          # refactor next time
+            else:
+                _lu_cache[key] = (lu, x)
+            return x
+    lu = spla.splu(L.tocsc())
+    solver_stats["factorizations"] += 1
+    x = lu.solve(b)
+    _lu_cache.clear()
+    _lu_cache[key] = (lu, x)
+    return x
 
 
 def efield_from_potential(grid, phi, E0_vec):
@@ -346,6 +388,26 @@ def advect_step(grid, n, vx, vy, dt, D=0.0):
 
 
 # ----------------------------------------------------------------------------
+# Production and recombination:  dn/dt = q - alpha n^2   (exact local solution)
+# ----------------------------------------------------------------------------
+def chemistry_step(n, q, alpha, dt):
+    """Advance dn/dt = q - alpha n^2 exactly over dt (q >= 0 fixed during dt).
+    With n_eq = sqrt(q/alpha) and r = sqrt(q alpha):
+        n(dt) = n_eq (n + n_eq tanh(r dt)) / (n_eq + n tanh(r dt))
+    (-> n / (1 + alpha n dt) for q -> 0)."""
+    if alpha <= 0.0:
+        return n + q * dt
+    q = np.broadcast_to(q, n.shape)
+    neq = np.sqrt(q / alpha)
+    th = np.tanh(np.sqrt(q * alpha) * dt)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = neq * (n + neq * th) / (neq + n * th)
+    no_q = q <= 0.0
+    out[no_q] = n[no_q] / (1.0 + alpha * n[no_q] * dt)
+    return out
+
+
+# ----------------------------------------------------------------------------
 # Hyperdiffusion (explicit short-wavelength cutoff), implicit:  dn/dt = -D4 lap^2 n
 # ----------------------------------------------------------------------------
 _hyper_cache = {}
@@ -353,8 +415,11 @@ _hyper_cache = {}
 
 def hyperdiffuse(grid, n, dt, D4):
     """One backward-Euler step of dn/dt = -D4 lap^2 n (zero-flux in y and in
-    non-periodic x). Unconditionally stable; the LU factorization of
-    (I + dt D4 lap^2) is cached, so keep dt fixed between calls for speed.
+    non-periodic x). Unconditionally stable.
+
+    The 5-point Laplacian with zero-flux (Neumann, cell-mirror) boundaries is
+    diagonalized by the DCT-II, and with periodic x by the FFT, so
+    (I + dt D4 lap^2)^-1 is applied exactly in spectral space: O(N log N).
 
     This is a subgrid model, not E-region physics: it sets a cutoff wavelength
     below which GDI cannot grow (see linear_theory.hyperdiffusion_for_cutoff),
@@ -365,25 +430,24 @@ def hyperdiffuse(grid, n, dt, D4):
     Nx, Ny = grid.Nx, grid.Ny
     periodic = getattr(grid, "periodic_x", False)
     key = (Nx, Ny, grid.dx, grid.dy, periodic, float(dt), float(D4))
-    lu = _hyper_cache.get(key)
-    if lu is None:
-        def lap1d(N, h, per):
-            L = sp.diags([np.ones(N - 1), -2.0 * np.ones(N), np.ones(N - 1)], [-1, 0, 1],
-                         format="lil")
-            if per:
-                L[0, N - 1] = 1.0
-                L[N - 1, 0] = 1.0
-            else:
-                L[0, 0] = -1.0
-                L[N - 1, N - 1] = -1.0
-            return (L / h**2).tocsr()
-        # index i*Ny + j matches n.ravel() for n of shape (Nx, Ny)
-        L = (sp.kron(lap1d(Nx, grid.dx, periodic), sp.identity(Ny))
-             + sp.kron(sp.identity(Nx), lap1d(Ny, grid.dy, False)))
-        lu = spla.splu((sp.identity(Nx * Ny) + dt * D4 * (L @ L)).tocsc())
+    fac = _hyper_cache.get(key)
+    if fac is None:
+        my = np.arange(Ny)
+        ly = -(4.0 / grid.dy**2) * np.sin(np.pi * my / (2 * Ny)) ** 2
+        mx = np.arange(Nx)
+        if periodic:
+            lx = -(4.0 / grid.dx**2) * np.sin(np.pi * mx / Nx) ** 2
+        else:
+            lx = -(4.0 / grid.dx**2) * np.sin(np.pi * mx / (2 * Nx)) ** 2
+        lam = lx[:, None] + ly[None, :]
+        fac = 1.0 / (1.0 + dt * D4 * lam**2)
         _hyper_cache.clear()
-        _hyper_cache[key] = lu
-    return lu.solve(n.ravel()).reshape(n.shape)
+        _hyper_cache[key] = fac
+    if periodic:
+        nh = sfft.dct(np.fft.fft(n, axis=0), type=2, axis=1, norm="ortho")
+        return np.real(np.fft.ifft(sfft.idct(nh * fac, type=2, axis=1, norm="ortho"), axis=0))
+    nh = sfft.dctn(n, type=2, norm="ortho")
+    return sfft.idctn(nh * fac, type=2, norm="ortho")
 
 
 if __name__ == "__main__":

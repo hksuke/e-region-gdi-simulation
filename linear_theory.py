@@ -52,7 +52,8 @@ def equilibrium_Ey(y, n, E0y, s_ext=0.0):
     return C * inv
 
 
-def growth_spectrum(y, n, dndy, k, E0y=gdi.E0_vec[1], D=0.0, D4=0.0, s_ext=0.0, Ey=None):
+def growth_spectrum(y, n, dndy, k, E0y=gdi.E0_vec[1], D=0.0, D4=0.0, s_ext=0.0, Ey=None,
+                    alpha=0.0):
     """Return eigenvalues s (lab frame, exp(ikx+st)) and eigenvectors (dn on the
     interior grid) for wavenumber k. y must be uniform.
 
@@ -66,6 +67,10 @@ def growth_spectrum(y, n, dndy, k, E0y=gdi.E0_vec[1], D=0.0, D4=0.0, s_ext=0.0, 
             terms no longer cancel completely:
               s dn = -i k beta Ey dn + i k beta n' L^-1 K dn
                      - (a_i/A) s_ext (k^2 - d^2/dy^2) L^-1 K dn + diffusion
+    alpha : recombination coefficient [m^3/s]. The equilibrium n(y) is then
+            maintained by a production q(y) = alpha n^2 that is fixed in the
+            frame of the (x-uniform) source; the perturbation is damped at the
+            local rate 2 alpha n(y):  s dn = ... - 2 alpha n dn.
     """
     dy = y[1] - y[0]
     if Ey is None:
@@ -95,6 +100,8 @@ def growth_spectrum(y, n, dndy, k, E0y=gdi.E0_vec[1], D=0.0, D4=0.0, s_ext=0.0, 
         M = M + D * lap
     if D4 > 0:
         M = M - D4 * (lap @ lap)
+    if alpha > 0:
+        M = M - np.diag(2.0 * alpha * ni)
     s, vec = sla.eig(M)
     return s, vec, Ey
 
@@ -105,21 +112,23 @@ def most_unstable(y, n, dndy, k, **kw):
     return s[i], vec[:, i], Ey
 
 
-def hyperdiffusion_for_cutoff(y, n, dndy, lambda_cut, D=0.0, s_ext=0.0, Ey=None, tol=1e-3):
+def hyperdiffusion_for_cutoff(y, n, dndy, lambda_cut, D=0.0, s_ext=0.0, Ey=None, tol=1e-3,
+                              alpha=0.0):
     """Hyperdiffusion coefficient D4 [m^4/s] that makes the most unstable linear
     mode at wavelength lambda_cut exactly marginal (gamma = 0) for the given
     equilibrium. Shorter wavelengths are then damped (~k^4) and wavelengths
     well above lambda_cut are barely affected (~(lambda_cut/lambda)^4)."""
     k = 2 * np.pi / lambda_cut
-    g0 = most_unstable(y, n, dndy, k, D=D, s_ext=s_ext, Ey=Ey)[0].real
+    kw = dict(D=D, s_ext=s_ext, Ey=Ey, alpha=alpha)
+    g0 = most_unstable(y, n, dndy, k, **kw)[0].real
     if g0 <= 0:
         return 0.0
     lo, hi = 0.0, 4 * g0 / k**4          # gamma(hi) < 0 since y-structure adds damping
-    while most_unstable(y, n, dndy, k, D=D, D4=hi, s_ext=s_ext, Ey=Ey)[0].real > 0:
+    while most_unstable(y, n, dndy, k, D4=hi, **kw)[0].real > 0:
         hi *= 2
     while hi - lo > tol * hi:
         mid = 0.5 * (lo + hi)
-        if most_unstable(y, n, dndy, k, D=D, D4=mid, s_ext=s_ext, Ey=Ey)[0].real > 0:
+        if most_unstable(y, n, dndy, k, D4=mid, **kw)[0].real > 0:
             lo = mid
         else:
             hi = mid

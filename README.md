@@ -77,6 +77,34 @@ it does **not** make the patch `E×B`-drift: with strong shorting the density,
 which follows ion continuity, moves with the background ion drift (~11 m/s
 south).
 
+### Patch maintained by a moving precipitation source
+
+A patch made by auroral precipitation is not a free-floating plasma cloud. Its
+ionization source (precipitating electrons scattered by magnetospheric waves)
+convects with the magnetospheric `E×B` drift, while the E-region plasma itself
+stays collision-bound to the ions. `run(alpha_rec=..., source_velocity=...)`
+adds production and recombination:
+
+```
+∂n/∂t + ∇·(n v_i) = q(x - V t, y) - α n²,     q = α n_src²
+```
+
+`n_src` is the patch shape (plus background), so that the patch is in local
+chemical equilibrium; `V` defaults to `v_E×B` of `E0` (200 m/s east). The
+density **pattern** then moves with `V`, although the plasma moves with the
+ions: it is created at the leading (east) edge, flows west through the patch in
+the source frame and recombines behind it (`frame="source"` keeps the patch in
+the domain). Two consequences for GDI:
+
+- recombination damps perturbations at `2αn`: for `α ≈ 2-3×10⁻¹³ m³/s`
+  (100-110 km) growth at λ ≳ 10 km is suppressed and only a few-km scales grow;
+- each plasma element spends only `L_x/V` (~1000 s for a 200 km patch) inside the
+  source, which limits how much it can grow (convective amplification).
+
+Any initial ripple is erased in `~1/(αn)`, so structure must be seeded in the
+source (`source_ripple_amp`, a broadband ripple on the source edges). See
+`run_source.py`, `analyze_source.py` and `NOTE.md` §12.
+
 ### Short-wavelength cutoff (subgrid model)
 
 `run(lambda_cut=...)` adds an implicit hyperdiffusion `-D4 ∇⁴n`. `D4` is set
@@ -121,6 +149,24 @@ at the seeded 10 km wavenumber (bulk edge motion excluded).
 |:--:|
 | (a) seeded-mode amplitude vs. linear theory, (b) total edge roughness, (c) bulk edge motion. |
 
+### Source-driven patch (moving precipitation source + recombination)
+
+High-resolution runs (`run_source.py`: dx = 0.375 km, `λ_c` = 3 km, 300 × 240 km,
+source frame, source moving east at 200 m/s, t = 1200 s):
+
+- GDI fingers grow on the **north** edge for both `α = 1×10⁻¹³` and
+  `2.5×10⁻¹³ m³/s`, and extend 20–30 km north into the low-density side. There,
+  recombination damping (`2αn`) is weak and `E` is not shielded. The south edge
+  stays smooth.
+- The fingers move east at only 40–65 m/s in the lab frame, so they slip west
+  through the patch at ~150 m/s. They saturate within ~200–400 s, a few tens of km
+  behind the leading (east) edge.
+- At dx = 1.5 km nothing grows: the unstable wavelengths are not resolved.
+
+| ![North edge, source-driven](results/source/fig_source_hr_zoom.png) |
+|:--:|
+| North edge of the source-driven patch at t = 1200 s (source frame). |
+
 ## Files
 
 | File | Purpose |
@@ -132,6 +178,8 @@ at the seeded 10 km wavenumber (bulk edge motion excluded).
 | `linear_theory.py` | Nonlocal linear eigenvalue / initial-value solver for exactly the same model equations (x-uniform equilibrium). |
 | `verify_linear.py` | Linear-regime test of the 2-D code (x-periodic slab) against `linear_theory.py`. |
 | `convergence_test.py` | Nonlinear-stage resolution convergence test with/without the short-wavelength cutoff. |
+| `run_source.py` | Patch maintained by an `E×B`-convecting precipitation source with recombination (source frame). |
+| `analyze_source.py` | Snapshots and edge-displacement-vs-x diagnostics for `run_source.py` output. |
 
 ## Running it
 
@@ -148,7 +196,8 @@ at the top of `gdi_simulation.py` / as arguments to `run_gdi.run(...)`.
 ## Caveats
 
 This is a first-look, single-layer (thin shell) 2-D model: no field-aligned
-structure, no chemistry/recombination, and representative (not event-specific)
+structure, chemistry only as a single effective recombination coefficient
+(optional), and representative (not event-specific)
 E-region collision frequencies. In this model the GDI growth rate levels off at
 ~0.1 s⁻¹ for λ ≲ 3 km and has no physical short-wavelength cutoff at resolvable
 scales: the physical (ambipolar) cutoff is ~100 m. Use `lambda_cut` (a subgrid

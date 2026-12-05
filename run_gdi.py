@@ -116,7 +116,9 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
         snapshot_dt=400.0, cfl=0.4, dt_max=2.0, D_diff=5.0, verbose=True,
         patch_half_x=50.0e3, patch_half_y=50.0e3, frame="lab", integrator="rk2",
         periodic_x=False, ext_ratio=0.0, lambda_cut=None, D4=None,
-        broadband_amp=0.0, edge_width=None):
+        broadband_amp=0.0, edge_width=None, alpha_rec=0.0, source_velocity=None,
+        perturb_amp=1.0e3, source_ripple_amp=0.0, source_ripple_lmin=2.0e3,
+        source_ripple_lmax=40.0e3):
     """Density is advected with the ion velocity (equivalent to the electron
     continuity equation given div J = 0, and numerically much better behaved).
 
@@ -139,6 +141,25 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
                  chosen (from linear theory of the north edge of this patch) so
                  that GDI at lambda_cut is marginal. Resolve it with >= ~8 cells.
     D4         : hyperdiffusion coefficient [m^4/s]; overrides lambda_cut.
+    alpha_rec  : recombination coefficient [m^3/s] (0 = no chemistry: the patch
+                 is a free-floating plasma cloud). With alpha_rec > 0 the patch
+                 is maintained by a precipitation source
+                     q(x, y, t) = alpha_rec * n_src(x - Vx t, y - Vy t)^2
+                 where n_src is the smooth patch shape (no ripple) and
+                 background, so that n = n_src is the local chemical
+                 equilibrium. The source pattern moves with source_velocity V
+                 (default: the ExB drift of E0, i.e. the magnetospheric wave
+                 source convecting with ExB): dn/dt + div(n v_i) = q - alpha n^2.
+                 The PLASMA still moves with the ions; only the pattern moves
+                 with V (NOTE.md 12).
+    source_ripple_amp : RMS [m] of a broadband ripple (wavelengths
+                 [source_ripple_lmin, source_ripple_lmax], fixed random phases)
+                 on the north/south edges of the SOURCE, moving with it
+                 (structured precipitation boundary). Since recombination
+                 erases any initial ripple in ~1/(alpha n), this is the
+                 persistent seed that GDI can amplify.
+    frame      : additionally 'source' = co-moving with the source pattern V
+                 (the patch then stays in the domain).
     """
     grid = gdi.Grid(Lx, Ly, Nx, Ny, periodic_x=periodic_x)
 
@@ -146,7 +167,6 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
     dn = 8.0e10     # density enhancement inside the patch
     if edge_width is None:
         edge_width = max(5.0e3, 2.5 * grid.dx)  # smoothing width, resolved by >=2.5 cells
-    perturb_amp = 1.0e3   # 1.0 km amplitude ripple on the edges
     perturb_wavelength = 10.0e3  # 10 km ripple wavelength on the north/south edges
     k_target = 2 * np.pi / perturb_wavelength
 
@@ -157,6 +177,41 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
 
     sigma_ext = ext_ratio * gdi.e_charge * n0 * gdi.A_coeff
 
+    if source_velocity is None:
+        B = np.array([0.0, 0.0, gdi.Bz])
+        vExB = np.cross([gdi.E0_vec[0], gdi.E0_vec[1], 0.0], B) / np.dot(B, B)
+        source_velocity = vExB[:2]
+    source_velocity = np.asarray(source_velocity, dtype=float)
+
+    rng_src = np.random.default_rng(12345)
+    src_modes = []
+    if source_ripple_amp > 0:
+        ms = [m for m in range(1, 100000)
+              if source_ripple_lmin <= grid.Lx / m <= source_ripple_lmax]
+        a = source_ripple_amp * np.sqrt(2.0 / len(ms))
+        src_modes = [(2 * np.pi * m / grid.Lx, a, rng_src.uniform(0, 2 * np.pi),
+                      rng_src.uniform(0, 2 * np.pi)) for m in ms]
+
+    def source_shape(sx, sy):
+        """source patch shape centred at (sx, sy); n_src^2 alpha = q"""
+        xs = grid.x - sx
+        dN = np.zeros_like(xs)
+        dS = np.zeros_like(xs)
+        for km, a, pn, ps in src_modes:
+            dN += a * np.sin(km * xs + pn)
+            dS += a * np.sin(km * xs + ps)
+        fx = 0.5 * (np.tanh((xs + patch_half_x) / edge_width)
+                    - np.tanh((xs - patch_half_x) / edge_width))
+        Y = grid.y[None, :] - sy
+        fy = 0.5 * (np.tanh((Y + patch_half_y - dS[:, None]) / edge_width)
+                    - np.tanh((Y - patch_half_y - dN[:, None]) / edge_width))
+        return n0 + dn * fx[:, None] * fy
+
+    if alpha_rec > 0:
+        # start from the chemical equilibrium of the source (incl. its ripple);
+        # an initial ripple not present in the source would decay in ~1/(alpha n)
+        n = source_shape(0.0, 0.0)
+
     if D4 is None:
         D4 = 0.0
         if lambda_cut is not None:
@@ -165,7 +220,8 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
                                               dy=min(100.0, lambda_cut / 40),
                                               s_ext=sigma_ext / gdi.e_charge)
             D4 = lt.hyperdiffusion_for_cutoff(yw, nw, dnw, lambda_cut, D=D_diff,
-                                              s_ext=sigma_ext / gdi.e_charge, Ey=Eyw)
+                                              s_ext=sigma_ext / gdi.e_charge, Ey=Eyw,
+                                              alpha=alpha_rec)
     if verbose:
         print(f"hyperdiffusion D4 = {D4:.3e} m^4/s"
               + (f" (cutoff lambda = {lambda_cut/1e3:.2f} km, "
@@ -175,17 +231,37 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
         frame_velocity = np.zeros(2)
     elif frame == "ion":
         frame_velocity = np.array(gdi.v_i0)
+    elif frame == "source":
+        frame_velocity = source_velocity.copy()
     else:
-        raise ValueError("frame must be 'lab' or 'ion'")
+        raise ValueError("frame must be 'lab', 'ion' or 'source'")
+    # velocity of the source pattern relative to the grid
+    v_src_grid = source_velocity - frame_velocity
+    if verbose and alpha_rec > 0:
+        print(f"source: alpha = {alpha_rec:.2e} m^3/s, V = ({source_velocity[0]:.1f}, "
+              f"{source_velocity[1]:.1f}) m/s, frame = {frame}, "
+              f"lifetime 1/(alpha n) = {1/(alpha_rec*(n0+dn)):.0f}-{1/(alpha_rec*n0):.0f} s")
+
+    def production(t):
+        if alpha_rec <= 0:
+            return 0.0
+        return alpha_rec * source_shape(v_src_grid[0] * t, v_src_grid[1] * t) ** 2
     if integrator not in ("rk2", "euler"):
         raise ValueError("integrator must be 'rk2' or 'euler'")
 
-    def advance(n, vx, vy, dt):
+    def advance(n, vx, vy, dt, t):
+        # Strang splitting: half chemistry, transport (RK2), half chemistry
+        if alpha_rec > 0:
+            # (velocity of the first RK stage is kept from before this half
+            #  step: O(dt) splitting error, saves one potential solve)
+            n = gdi.chemistry_step(n, production(t), alpha_rec, 0.5 * dt)
         n1 = np.clip(gdi.advect_step(grid, n, vx, vy, dt, D=D_diff), 1e8, None)
         if integrator == "rk2":
             vx1, vy1, _ = ion_velocity(grid, n1, frame_velocity, sigma_ext)
             n2 = np.clip(gdi.advect_step(grid, n1, vx1, vy1, dt, D=D_diff), 1e8, None)
             n1 = 0.5 * (n + n2)
+        if alpha_rec > 0:
+            n1 = gdi.chemistry_step(n1, production(t + dt), alpha_rec, 0.5 * dt)
         # hyperdiffusion as a separate implicit (Lie-split) step
         return gdi.hyperdiffuse(grid, n1, dt, D4)
 
@@ -221,7 +297,7 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
                       f"wall={time.time()-t_wall0:.0f}s", flush=True)
             next_snap += snapshot_dt
 
-        n = advance(n, vx, vy, dt)
+        n = advance(n, vx, vy, dt, t)
         t += dt
         step += 1
 
@@ -236,7 +312,8 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
         perturb_amp=perturb_amp, perturb_wavelength=perturb_wavelength,
         k_target=k_target, y_south0=y_south0, y_north0=y_north0,
         frame=frame, frame_velocity=frame_velocity, integrator=integrator,
-        ext_ratio=ext_ratio, D4=D4, lambda_cut=lambda_cut,
+        ext_ratio=ext_ratio, D4=D4, alpha_rec=alpha_rec, source_velocity=source_velocity,
+        source_ripple_amp=source_ripple_amp, source_q=production(0.0), lambda_cut=lambda_cut,
         D_diff=D_diff, snapshots=snapshots,
         diag={key: np.array(val) for key, val in diag.items()},
     )
