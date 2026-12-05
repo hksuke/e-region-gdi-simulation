@@ -14,25 +14,18 @@ def main():
     os.makedirs(RESULTS_DIR, exist_ok=True)
     gdi.print_parameter_summary()
     print()
-    # Instability dynamics are computed in the ION co-moving frame: switching the
-    # advecting species to the electron (ExB) velocity is mathematically
-    # equivalent in the continuum (both continuity equations agree exactly given
-    # div(J)=0), but ExB speeds are ~10-30x the ion Pedersen speeds, so at any
-    # practical grid resolution the numerical (MUSCL) truncation error scales up
-    # with it and swamps the delicate N/S growth-rate asymmetry (verified: even
-    # at 241x201 resolution electron-frame advection gives near-identical N/S
-    # growth, i.e. numerically dominated rather than physical). We therefore
-    # keep the validated ion-frame dynamics and add the bulk electron ExB drift
-    # as a rigid eastward translation on top, in make_figures.py -- the standard
-    # decomposition of "bulk ExB convection" + "relative-drift gradient-drift
-    # growth".
+    # Lab (neutral) frame, SSP-RK2 time stepping, ion-velocity advection.
+    # No bulk ExB translation is added anywhere: in this thin-layer model the
+    # Hall-dominated patch polarizes and is nearly stationary (NOTE.md 10.4).
+    # dx = 1.5 km under-resolves the 10 km ripple growth (NOTE.md 10.2):
+    # growth rates here are lower bounds, qualitative only.
     t0 = time.time()
     result = run.run(
         Nx=301, Ny=241, Lx=450e3, Ly=360e3,
         total_time=2200.0, snapshot_dt=100.0,
-        D_diff=6.0, cfl=0.4,
+        D_diff=6.0, cfl=0.4, dt_max=2.0,
         patch_half_x=100e3, patch_half_y=50e3,
-        advect_species="ion",
+        frame="lab", integrator="rk2",
     )
     print("total wall time:", time.time() - t0)
 

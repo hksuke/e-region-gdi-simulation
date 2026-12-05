@@ -51,23 +51,23 @@ the self-consistent field:
 ∂n/∂t + ∇·(n v_i) = 0,      v_i = M_i (E0 - ∇φ)
 ```
 
-advanced with a 2nd-order MUSCL (minmod-limited) finite-volume scheme. The
-simulation runs in the frame co-moving with the *uniform* background ion
-drift `v_i0 = M_i E0` (a pure Galilean shift), so only the polarization-driven
-perturbation velocity actually moves material in the simulation grid — this
-keeps the density patch centered without changing the physics.
+advanced with a 2nd-order MUSCL (minmod-limited) finite-volume scheme and
+SSP-RK2 (Heun) time stepping, re-solving `φ` at each stage. (Forward Euler is
+unstable for these propagating modes — see `NOTE.md` §10.3.) The simulation runs
+in the **lab (neutral rest) frame**.
 
-The patch's actual bulk motion in the lab frame is the **electron `E×B`
-drift** (~200 m/s eastward) — for the figures/animation this is added back on
-top as a rigid translation (`make_figures.py`), following the standard
-decomposition of *bulk `E×B` convection* + *relative-drift gradient-drift
-growth*. (Directly advecting the density with the electron velocity is
-mathematically equivalent in the continuum — both species' continuity
-equations agree exactly given `∇·J = 0` — but was found to need
-impractically fine grid resolution: `E×B` speeds are ~10-30× the ion
-Pedersen speed, so the numerical truncation error scales up with it and
-swamps the much smaller north/south growth-rate asymmetry we're trying to
-resolve.)
+### Bulk motion of the patch
+
+In this thin-layer model the patch does **not** drift with the background
+electron `E×B` velocity (~200 m/s). Because `Σ_H/Σ_P ≈ 15`, the dense patch
+polarizes and shields almost all of `E0` from its interior (`|E_in| ≈ 3 %` of
+`E0`; analytic for a circular patch, confirmed numerically), and a density
+structure moves at `U = β R E ≈ v_E×B(E_local)/(1+ψ)`. The patch therefore
+moves only a few m/s (mostly northward). Whether a real E-region patch
+`E×B`-drifts depends on field-line coupling to the F region / magnetosphere
+shorting out this polarization, which is outside a 2-D single-layer model.
+(Earlier versions added a rigid `v_E×B t` shift in the figures; that was
+inconsistent with the model and has been removed.)
 
 ## Setup
 
@@ -79,25 +79,30 @@ amplifies and which decays.
 
 ## Results
 
-- **North edge**: amplifies exponentially (`γ_N ≈ 7.9×10⁻³ s⁻¹`,
-  e-folding time ≈ 126 s) and develops turbulent plume/finger structure —
-  classic gradient-drift instability behavior.
-- **South edge**: grows markedly slower in the linear phase
-  (`γ_S ≈ 4.3×10⁻³ s⁻¹`, e-folding time ≈ 232 s — about half the north rate)
-  and stays smooth; a control experiment with a single isolated density step
-  (no opposite edge, no patch corners) confirms only the north-type
-  configuration is linearly unstable. In the later, strongly nonlinear stage
-  the south edge does show its own RMS growth (see `fig2_growth.png`), but
-  this reflects wave/mixing activity radiated from the north-edge instability
-  rather than an independent linear instability at the south edge.
+Production run: 450 × 360 km domain, dx = 1.5 km, lab frame, SSP-RK2, dt = 2 s.
+Growth is measured by `|A_k|`, the Fourier amplitude of the edge displacement
+at the seeded 10 km wavenumber (bulk edge motion excluded).
+
+- **North edge**: the ripple grows (`γ ≈ 3.8×10⁻³ s⁻¹` over the first 200 s),
+  saturates at ~2.4 km by t ≈ 300 s, and sheds small-scale structure northward.
+- **South edge**: the ripple decays (`γ ≈ −5.3×10⁻³ s⁻¹`, 1 km → 0.02 km). It is
+  linearly stable: the linear theory of this model has no unstable mode there.
+  Its later roughening comes from the patch's south side eroding northward
+  (mean edge motion ~6 m/s, panel c), not from growth of the seeded ripple.
+- **Quantitative caveat**: the nonlocal linear theory of the same model
+  (`linear_theory.py`) gives `γ = 2.25×10⁻² s⁻¹` for this configuration. The 2-D
+  code converges to it with resolution (`verify_linear.py`), but at dx = 1.5 km
+  numerical diffusion reduces the growth roughly sixfold. Read the production run
+  qualitatively: which edge is unstable is correct, the rates are not. Resolving
+  λ = 10 km to ~20 % needs dx ≲ 0.25 km (`NOTE.md` §10.2).
 
 | ![Density snapshots](results/fig1_snapshots.png) |
 |:--:|
-| Density evolution: north-edge plumes vs. the smoother south edge, patch drifting east with `E×B`. |
+| Density evolution in the lab frame: north-edge ripples grow and shed structure; the south edge stays smooth. |
 
 | ![Growth curves](results/fig2_growth.png) |
 |:--:|
-| RMS edge displacement vs. time — early exponential phase (left) and full nonlinear evolution (right). |
+| (a) seeded-mode amplitude vs. linear theory, (b) total edge roughness, (c) bulk edge motion. |
 
 ## Files
 
@@ -107,12 +112,14 @@ amplifies and which decays.
 | `run_gdi.py` | Simulation driver: initial condition, time-stepping loop, edge-growth diagnostics. |
 | `make_final_results.py` | Runs a production simulation and pickles the result to `results/`. |
 | `make_figures.py` | Loads the pickle and produces the snapshot panel, growth-rate plot, and animation in `results/`. |
+| `linear_theory.py` | Nonlocal linear eigenvalue / initial-value solver for exactly the same model equations (x-uniform equilibrium). |
+| `verify_linear.py` | Linear-regime test of the 2-D code (x-periodic slab) against `linear_theory.py`. |
 
 ## Running it
 
 ```bash
 pip install -r requirements.txt
-python make_final_results.py   # ~5-10 min; writes results/gdi_final_result.pkl
+python make_final_results.py   # ~15 min; writes results/gdi_final_result.pkl
 python make_figures.py         # writes results/fig1_snapshots.png, fig2_growth.png, gdi_evolution.gif
 ```
 
@@ -123,8 +130,10 @@ at the top of `gdi_simulation.py` / as arguments to `run_gdi.run(...)`.
 ## Caveats
 
 This is a first-look, single-layer (thin shell) 2-D model: no field-aligned
-structure, no chemistry/recombination, representative (not
-event-specific) E-region collision frequencies, and the late-time nonlinear
-stage has not been validated against a resolution study — treat the
-turbulent/mixing morphology at large amplitude qualitatively rather than
-quantitatively.
+structure, no chemistry/recombination, and representative (not event-specific)
+E-region collision frequencies. In this model the GDI growth rate levels off at
+~0.15 s⁻¹ for λ ≲ 3 km and has no short-wavelength cutoff at resolvable scales
+(the D = 6 m²/s diffusion is far too weak to supply one). Grid-scale modes
+therefore grow as fast as any other, and the nonlinear stage cannot converge with
+resolution until a physical cutoff (e.g. ambipolar diffusion) is added. See
+`NOTE.md` §10 for the full verification.

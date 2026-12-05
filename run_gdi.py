@@ -1,7 +1,7 @@
 """
 Driver for the E-region gradient-drift instability (GDI) simulation.
 
-Initial condition: a 100 km x 100 km density-enhanced patch (smoothed edges) with a
+Initial condition: a density-enhanced patch (smoothed edges) with a
 small sinusoidal ripple imposed on BOTH the north and the south boundary of the patch.
 We then watch, self-consistently, which edge amplifies (unstable, gradient-drift
 growth) and which edge decays (stable) as the coupled potential/advection system
@@ -40,56 +40,82 @@ def edge_location(grid, n, n0, dn, side, patch_half_x, threshold=0.5, x_margin=1
     """For each x column safely inside the patch's east/west extent (trimmed by
     x_margin to avoid the corner regions), find the y where the normalized
     density profile (n-n0)/dn last crosses `threshold` moving outward (north:
-    increasing y; south: decreasing y) from the patch interior. This directly
-    tracks the *shape* of the unstable edge (growing plumes/fingers), which a
-    fixed-y Fourier probe cannot: once a finger grows past the probe line its
-    magnitude there saturates even though the finger itself keeps lengthening.
+    increasing y; south: decreasing y) from the patch interior, linearly
+    interpolated between grid points (sub-cell accuracy: the ripple amplitude
+    is comparable to the grid spacing). Columns outside the trimmed range -> nan.
     """
     prof = (n - n0) / dn
     y = grid.y
-    x_mask = np.abs(grid.x) < (patch_half_x - x_margin)
     result = np.full(grid.Nx, np.nan)
-    if side == "north":
-        y_mask = y > 0
-        y_sub = y[y_mask]
-        for i in np.where(x_mask)[0]:
-            idx = np.where(prof[i, y_mask] < threshold)[0]
-            if len(idx):
-                result[i] = y_sub[idx[0]]
-    else:
-        y_mask = y < 0
-        y_sub = y[y_mask]
-        for i in np.where(x_mask)[0]:
-            idx = np.where(prof[i, y_mask] < threshold)[0]
-            if len(idx):
-                result[i] = y_sub[idx[-1]]
+    x_mask = np.abs(grid.x) < (patch_half_x - x_margin)
+    for i in np.where(x_mask)[0]:
+        p = prof[i]
+        if side == "north":
+            idx = np.where((y > 0) & (p < threshold))[0]
+            if len(idx) == 0 or idx[0] == 0:
+                continue
+            j1, j2 = idx[0] - 1, idx[0]
+        else:
+            idx = np.where((y < 0) & (p < threshold))[0]
+            if len(idx) == 0 or idx[-1] == len(y) - 1:
+                continue
+            j1, j2 = idx[-1], idx[-1] + 1
+        p1, p2 = p[j1], p[j2]
+        result[i] = y[j1] + (threshold - p1) * (y[j2] - y[j1]) / (p2 - p1)
     return result
 
 
-def edge_growth_metric(grid, n, n0, dn, patch_half_x, patch_half_y, side):
-    """RMS deviation of the tracked edge location from its nominal (unperturbed)
-    position -- grows as fingers/plumes lengthen, stays small if the edge stays
-    smooth and near its initial location."""
+def edge_diagnostics(grid, n, n0, dn, patch_half_x, side, k):
+    """Diagnostics of one (north/south) edge:
+      amp_k : amplitude of the Fourier component at the seeded ripple
+              wavenumber k of the edge displacement (the quantity linear theory
+              predicts; insensitive to a bulk shift of the whole edge)
+      mean  : mean edge position (bulk motion of the edge, y)
+      rms   : RMS of the edge displacement about its mean (all scales; a
+              measure of total roughness in the nonlinear stage)
+    A bulk shift of the whole edge must NOT be counted as growth: the previous
+    RMS-about-nominal metric was dominated by it."""
     loc = edge_location(grid, n, n0, dn, side, patch_half_x)
-    nominal = patch_half_y if side == "north" else -patch_half_y
-    dev = loc - nominal
-    dev = dev[np.isfinite(dev)]
-    if len(dev) == 0:
-        return 0.0
-    return float(np.sqrt(np.mean(dev**2)))
+    ok = np.isfinite(loc)
+    if not np.any(ok):
+        return np.nan, np.nan, np.nan
+    xs, e = grid.x[ok], loc[ok]
+    mean = float(e.mean())
+    d = e - mean
+    amp_k = float(2 * np.abs(np.mean(d * np.exp(-1j * k * xs))))
+    rms = float(np.sqrt(np.mean(d**2)))
+    return amp_k, mean, rms
+
+
+def ion_velocity(grid, n, frame_velocity=(0.0, 0.0)):
+    """Self-consistent ion velocity for density n, minus a constant frame velocity."""
+    phi, _, _ = gdi.build_and_solve_potential(grid, n, gdi.A_coeff, gdi.Bc_coeff, gdi.E0_vec)
+    Ex, Ey = gdi.efield_from_potential(grid, phi, gdi.E0_vec)
+    M = gdi.M_i
+    vx = M[0, 0] * Ex + M[0, 1] * Ey - frame_velocity[0]
+    vy = M[1, 0] * Ex + M[1, 1] * Ey - frame_velocity[1]
+    return vx, vy, phi
 
 
 def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
-        snapshot_dt=400.0, cfl=0.4, D_diff=5.0, verbose=True,
-        patch_half_x=50.0e3, patch_half_y=50.0e3, advect_species="electron"):
-    """advect_species selects which species' velocity is used to transport the
-    density (both are mathematically consistent given exact current continuity,
-    see module docstring): 'ion' co-moves in the slow (~tens of m/s) ion Pedersen
-    drift frame; 'electron' co-moves in the fast (~hundreds of m/s) ExB drift
-    frame, i.e. the whole patch drifts bodily eastward with the electron ExB
-    velocity while the north/south edges still grow/decay via the same
-    gradient-drift physics."""
-    grid = gdi.Grid(Lx, Ly, Nx, Ny)
+        snapshot_dt=400.0, cfl=0.4, dt_max=2.0, D_diff=5.0, verbose=True,
+        patch_half_x=50.0e3, patch_half_y=50.0e3, frame="lab", integrator="rk2",
+        periodic_x=False):
+    """Density is advected with the ion velocity (equivalent to the electron
+    continuity equation given div J = 0, and numerically much better behaved).
+
+    frame      : 'lab' (neutral rest frame; default) or 'ion' (co-moving with the
+                 uniform background ion drift v_i0 = M_i E0, a Galilean shift).
+                 Note: in the Hall-dominated E-region the patch polarizes and is
+                 nearly stationary in the lab frame (NOTE.md 10.4), so the 'ion'
+                 frame makes the patch drift ~v_i0 north through the grid.
+    integrator : 'rk2' (SSP-RK2/Heun, phi re-solved at each stage; default) or
+                 'euler' (forward Euler -- numerically unstable for the
+                 propagating GDI modes, NOTE.md 10.3; kept for comparison only).
+    dt_max     : time-step cap [s]; must resolve the growth/oscillation time
+                 (~1/0.1 s at the grid scale).
+    """
+    grid = gdi.Grid(Lx, Ly, Nx, Ny, periodic_x=periodic_x)
 
     n0 = 2.0e10     # background electron density, m^-3
     dn = 8.0e10     # density enhancement inside the patch
@@ -97,87 +123,75 @@ def run(Nx=121, Ny=121, Lx=220e3, Ly=220e3, total_time=4000.0,
     perturb_amp = 1.0e3   # 1.0 km amplitude ripple on the edges
     perturb_wavelength = 10.0e3  # 10 km ripple wavelength on the north/south edges
     k_target = 2 * np.pi / perturb_wavelength
-    patch_half = patch_half_y  # used by the (north/south) edge-growth diagnostics
 
     n, y_south0, y_north0 = initial_density(
         grid, n0, dn, patch_half_x, patch_half_y, edge_width,
         perturb_amp, perturb_wavelength, seed=1,
     )
 
-    E0y = -gdi.E0_vec[1]  # magnitude (E0_vec[1] is negative -> southward)
-    assert gdi.E0_vec[1] < 0
-
-    if advect_species == "electron":
-        M_species, v_species0 = gdi.M_e, gdi.v_e0
-    elif advect_species == "ion":
-        M_species, v_species0 = gdi.M_i, gdi.v_i0
+    if frame == "lab":
+        frame_velocity = np.zeros(2)
+    elif frame == "ion":
+        frame_velocity = np.array(gdi.v_i0)
     else:
-        raise ValueError("advect_species must be 'ion' or 'electron'")
+        raise ValueError("frame must be 'lab' or 'ion'")
+    if integrator not in ("rk2", "euler"):
+        raise ValueError("integrator must be 'rk2' or 'euler'")
+
+    def advance(n, vx, vy, dt):
+        n1 = np.clip(gdi.advect_step(grid, n, vx, vy, dt, D=D_diff), 1e8, None)
+        if integrator == "euler":
+            return n1
+        vx1, vy1, _ = ion_velocity(grid, n1, frame_velocity)
+        n2 = np.clip(gdi.advect_step(grid, n1, vx1, vy1, dt, D=D_diff), 1e8, None)
+        return 0.5 * (n + n2)
+
+    diag = {key: [] for key in ("t", "ampN", "ampS", "meanN", "meanS", "rmsN", "rmsS")}
+    snapshots = []
+
+    def record(t, n, phi):
+        aN, mN, rN = edge_diagnostics(grid, n, n0, dn, patch_half_x, "north", k_target)
+        aS, mS, rS = edge_diagnostics(grid, n, n0, dn, patch_half_x, "south", k_target)
+        for key, val in zip(diag, (t, aN, aS, mN, mS, rN, rS)):
+            diag[key].append(val)
+        snapshots.append((t, n.copy(), phi.copy()))
+        return aN, aS, mN, mS
 
     t = 0.0
     next_snap = 0.0
-    snapshots = []
-    diag_t, diag_south, diag_north = [], [], []
-
     step = 0
     t_wall0 = time.time()
-    while t < total_time:
-        phi, Sigma_P, Sigma_H = gdi.build_and_solve_potential(
-            grid, n, gdi.A_coeff, gdi.Bc_coeff, gdi.E0_vec
-        )
-        Ex, Ey = gdi.efield_from_potential(grid, phi, gdi.E0_vec)
-
-        # perturbation velocity only (background v_species0 removed -> co-moving
-        # frame drifting bodily at v_species0 in the lab frame)
-        vx = M_species[0, 0] * Ex + M_species[0, 1] * Ey - v_species0[0]
-        vy = M_species[1, 0] * Ex + M_species[1, 1] * Ey - v_species0[1]
+    while t < total_time - 1e-9:
+        vx, vy, phi = ion_velocity(grid, n, frame_velocity)
 
         vmax = max(np.max(np.abs(vx)), np.max(np.abs(vy)), 1e-6)
-        dt = cfl * min(grid.dx, grid.dy) / vmax
-        dt = min(dt, 20.0)
-        if t + dt > total_time:
-            dt = total_time - t
+        dt = min(cfl * min(grid.dx, grid.dy) / vmax, dt_max, total_time - t)
 
         if t >= next_snap - 1e-9:
-            rms_s = edge_growth_metric(grid, n, n0, dn, patch_half_x, patch_half_y, "south")
-            rms_n = edge_growth_metric(grid, n, n0, dn, patch_half_x, patch_half_y, "north")
-            diag_t.append(t)
-            diag_south.append(rms_s)
-            diag_north.append(rms_n)
-            snapshots.append((t, n.copy(), phi.copy()))
+            aN, aS, mN, mS = record(t, n, phi)
             if verbose:
-                print(f"t={t:8.1f}s  dt={dt:5.2f}s  rms_S={rms_s/1e3:.3f}km  "
-                      f"rms_N={rms_n/1e3:.3f}km  vmax={vmax:.2f} m/s  "
-                      f"wall={time.time()-t_wall0:.1f}s")
+                print(f"t={t:8.1f}s  dt={dt:5.2f}s  |A_k| N={aN/1e3:.3f}km S={aS/1e3:.3f}km  "
+                      f"mean y N={mN/1e3:+.2f}km S={mS/1e3:+.2f}km  vmax={vmax:.1f} m/s  "
+                      f"wall={time.time()-t_wall0:.0f}s", flush=True)
             next_snap += snapshot_dt
 
-        n = gdi.advect_step(grid, n, vx, vy, dt, D=D_diff)
-        n = np.clip(n, 1e8, None)
+        n = advance(n, vx, vy, dt)
         t += dt
         step += 1
 
-    # final snapshot
-    phi, Sigma_P, Sigma_H = gdi.build_and_solve_potential(
-        grid, n, gdi.A_coeff, gdi.Bc_coeff, gdi.E0_vec
-    )
-    rms_s = edge_growth_metric(grid, n, n0, dn, patch_half_x, patch_half_y, "south")
-    rms_n = edge_growth_metric(grid, n, n0, dn, patch_half_x, patch_half_y, "north")
-    diag_t.append(t)
-    diag_south.append(rms_s)
-    diag_north.append(rms_n)
-    snapshots.append((t, n.copy(), phi.copy()))
-
+    _, _, phi = ion_velocity(grid, n, frame_velocity)
+    record(t, n, phi)
     if verbose:
         print(f"Done: {step} steps, wall time {time.time()-t_wall0:.1f}s")
 
     return dict(
-        grid=grid, n0=n0, dn=dn, patch_half=patch_half,
+        grid=grid, n0=n0, dn=dn,
         patch_half_x=patch_half_x, patch_half_y=patch_half_y, edge_width=edge_width,
         perturb_amp=perturb_amp, perturb_wavelength=perturb_wavelength,
         k_target=k_target, y_south0=y_south0, y_north0=y_north0,
-        advect_species=advect_species, v_species0=v_species0,
-        snapshots=snapshots, diag_t=np.array(diag_t),
-        diag_south=np.array(diag_south), diag_north=np.array(diag_north),
+        frame=frame, frame_velocity=frame_velocity, integrator=integrator,
+        D_diff=D_diff, snapshots=snapshots,
+        diag={key: np.array(val) for key, val in diag.items()},
     )
 
 
@@ -185,4 +199,5 @@ if __name__ == "__main__":
     gdi.print_parameter_summary()
     print()
     print("=== quick low-resolution smoke test ===")
-    result = run(Nx=61, Ny=61, Lx=220e3, Ly=220e3, total_time=600.0, snapshot_dt=150.0)
+    result = run(Nx=61, Ny=61, Lx=220e3, Ly=220e3, total_time=600.0, snapshot_dt=150.0,
+                 dt_max=5.0)

@@ -1,3 +1,15 @@
+"""
+Figures/animation from results/gdi_final_result.pkl (written by make_final_results.py).
+
+Everything is shown in the LAB (neutral rest) frame in which the simulation is
+run. No bulk ExB translation is added: in this thin-layer model the
+Hall-dominated patch polarizes and is nearly stationary (NOTE.md 10.4).
+
+Growth is measured with the Fourier amplitude |A_k| of the edge displacement at
+the seeded ripple wavenumber (bulk edge motion excluded), and compared with the
+nonlocal linear theory of the same model (linear_theory.py).
+"""
+
 import os
 import pickle
 
@@ -6,8 +18,19 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation, PillowWriter
+from matplotlib.colors import LinearSegmentedColormap
+
+import linear_theory as lt
 
 RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
+
+COLOR_N = "#2a78d6"   # categorical slot 1 (north edge)
+COLOR_S = "#eb6834"   # categorical slot 2 (south edge)
+INK2 = "#5f5e5a"      # secondary ink for reference lines
+DENSITY_CMAP = LinearSegmentedColormap.from_list(
+    "seq_blue", ["#ffffff", "#cde2fb", "#86b6ef", "#3987e5", "#256abf", "#184f95", "#0d366b"])
+
+FIT_T_MAX = 200.0     # s, end of the quasi-linear fit window
 
 with open(os.path.join(RESULTS_DIR, "gdi_final_result.pkl"), "rb") as f:
     result = pickle.load(f)
@@ -15,124 +38,123 @@ with open(os.path.join(RESULTS_DIR, "gdi_final_result.pkl"), "rb") as f:
 grid = result["grid"]
 n0, dn = result["n0"], result["dn"]
 snaps = result["snapshots"]
-t_arr = result["diag_t"]
-S = result["diag_south"]
-N = result["diag_north"]
+diag = result["diag"]
+t_arr = diag["t"]
 patch_half_x = result["patch_half_x"]
 patch_half_y = result["patch_half_y"]
-
-# Instability dynamics are simulated in the ion co-moving frame (validated: clean,
-# well-resolved N/S growth-rate asymmetry). The patch's actual bulk motion in the
-# lab frame is the electron ExB drift v_e0 (~200 m/s eastward) -- we add that back
-# in here as a rigid translation for the plots/animation, per the user's request
-# that the patch visibly drift east with ExB. See make_final_results.py for why
-# this decomposition (bulk ExB convection + relative gradient-drift growth) is
-# used instead of directly advecting the density with the electron velocity.
-import gdi_simulation as gdi
-v_e0x = gdi.v_e0[0]  # ~200 m/s eastward
+k = result["k_target"]
 
 
-def patch_box(t):
-    """Return (x_min,x_max,y_min,y_max) in km of the nominal (unperturbed) patch
-    outline at time t, in the ExB-drifting lab frame."""
-    xc = v_e0x * t / 1e3
-    return (xc - patch_half_x / 1e3, xc + patch_half_x / 1e3,
-            -patch_half_y / 1e3, patch_half_y / 1e3)
+def style(ax):
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.grid(alpha=0.25, lw=0.6)
 
 
-# ---------------- growth-rate fit (early, quasi-linear phase) ----------------
-mask = (t_arr >= 0) & (t_arr <= 300)
-pN = np.polyfit(t_arr[mask], np.log(N[mask]), 1)
-pS = np.polyfit(t_arr[mask], np.log(S[mask]), 1)
+# ---------------- linear-theory reference (x-uniform slab, same edges/domain) ----
+y_th = np.linspace(grid.y[0], grid.y[-1], 1201)
+n_th, dndy_th = lt.slab_profile(y_th, n0, dn, result["edge_width"], patch_half_y)
+s_th, _, _ = lt.most_unstable(y_th, n_th, dndy_th, k, D=result["D_diff"])
+gamma_th = s_th.real
+
+# ---------------- growth-rate fit of |A_k| (quasi-linear phase) ----------------
+mask = t_arr <= FIT_T_MAX
+pN = np.polyfit(t_arr[mask], np.log(diag["ampN"][mask]), 1)
+pS = np.polyfit(t_arr[mask], np.log(diag["ampS"][mask]), 1)
 gN, gS = pN[0], pS[0]
 
-# ---------------- Figure 1: density snapshots (co-moving view + drift annotation) ----------------
+# ---------------- Figure 1: density snapshots (lab frame) ----------------
 sel_times = [0, 100, 300, 600, 1200, 2200]
-idxs = [min(range(len(snaps)), key=lambda k: abs(snaps[k][0] - tt)) for tt in sel_times]
-fig, axes = plt.subplots(1, len(idxs), figsize=(3.0 * len(idxs), 4.8), sharey=True)
-for ax, k in zip(axes, idxs):
-    t, n, phi = snaps[k]
+idxs = [min(range(len(snaps)), key=lambda j: abs(snaps[j][0] - tt)) for tt in sel_times]
+xlim = (patch_half_x + 40e3) / 1e3
+ylim = (patch_half_y + 50e3) / 1e3
+fig, axes = plt.subplots(len(idxs) // 2, 2, figsize=(7.2, 2.3 * len(idxs) // 2 + 0.6), layout="constrained",
+                         sharex=True, sharey=True)
+for ax, j in zip(axes.flat, idxs):
+    t, n, phi = snaps[j]
     im = ax.pcolormesh(grid.x / 1e3, grid.y / 1e3, (n - n0).T / dn, shading="auto",
-                        cmap="RdBu_r", vmin=-0.2, vmax=1.2, rasterized=True)
-    drift_km = v_e0x * t / 1e3
-    ax.set_title(f"t = {t:.0f} s\n(ExB drift: +{drift_km:.0f} km east)", fontsize=10)
-    ax.axhline(patch_half_y / 1e3, color="k", lw=0.4, ls="--")
-    ax.axhline(-patch_half_y / 1e3, color="k", lw=0.4, ls="--")
+                       cmap=DENSITY_CMAP, vmin=0.0, vmax=1.0, rasterized=True)
+    ax.axhline(patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
+    ax.axhline(-patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
+    ax.set_xlim(-xlim, xlim)
+    ax.set_ylim(-ylim, ylim)
     ax.set_aspect("equal")
-axes[0].set_ylabel("y (km, north)")
-fig.supxlabel("x (km, relative to patch center)", y=-0.02)
-fig.suptitle("North edge: gradient-drift unstable (plumes). South edge: linearly stable,\n"
-             "later disturbed by waves radiated from the north-edge instability.\n"
-             "View co-moves with the patch, which also drifts bodily east at the ExB speed (~200 m/s).",
-             y=1.10, fontsize=11)
-fig.colorbar(im, ax=axes, shrink=0.7, label=r"$(n-n_0)/\Delta n$")
+    ax.text(0.01, 0.97, f"t = {t:.0f} s", transform=ax.transAxes, va="top", fontsize=9)
+for ax in axes[:, 0]:
+    ax.set_ylabel("y (km, north)")
+for ax in axes[-1, :]:
+    ax.set_xlabel("x (km, east)")
+fig.suptitle("Density evolution, lab frame (dashed: initial edge positions)", fontsize=11)
+fig.colorbar(im, ax=axes, shrink=0.6, label=r"$(n-n_0)/\Delta n$")
 fig.savefig(os.path.join(RESULTS_DIR, "fig1_snapshots.png"), dpi=140, bbox_inches="tight")
 plt.close(fig)
 print("wrote fig1_snapshots.png")
 
 # ---------------- Figure 2: growth diagnostics ----------------
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2))
+fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(14, 4.2))
 
-ax1.semilogy(t_arr, N / 1e3, "s-", color="crimson", ms=4, label="north edge (unstable)")
-ax1.semilogy(t_arr, S / 1e3, "o-", color="steelblue", ms=4, label="south edge (stable)")
-tt = np.linspace(0, 300, 50)
-ax1.semilogy(tt, np.exp(np.polyval(pN, tt)) / 1e3, "--", color="crimson", lw=1,
-             label=rf"fit: $\gamma_N$={gN*1e3:.2f} $\times10^{{-3}}$ s$^{{-1}}$")
-ax1.semilogy(tt, np.exp(np.polyval(pS, tt)) / 1e3, "--", color="steelblue", lw=1,
-             label=rf"fit: $\gamma_S$={gS*1e3:.2f} $\times10^{{-3}}$ s$^{{-1}}$")
-ax1.set_xlim(0, 500)
+ax1.semilogy(t_arr, diag["ampN"] / 1e3, "s-", color=COLOR_N, ms=4, lw=2, label="north edge")
+ax1.semilogy(t_arr, diag["ampS"] / 1e3, "o-", color=COLOR_S, ms=4, lw=2, label="south edge")
+tt = np.linspace(0, FIT_T_MAX, 50)
+ax1.semilogy(tt, np.exp(np.polyval(pN, tt)) / 1e3, "--", color=COLOR_N, lw=1,
+             label=rf"fit N: $\gamma$={gN*1e3:+.1f}$\times10^{{-3}}$ s$^{{-1}}$")
+ax1.semilogy(tt, np.exp(np.polyval(pS, tt)) / 1e3, "--", color=COLOR_S, lw=1,
+             label=rf"fit S: $\gamma$={gS*1e3:+.1f}$\times10^{{-3}}$ s$^{{-1}}$")
+ax1.semilogy(tt, diag["ampN"][0] / 1e3 * np.exp(gamma_th * tt), ":", color=INK2, lw=1.5,
+             label=rf"linear theory: $\gamma$={gamma_th*1e3:.1f}$\times10^{{-3}}$ s$^{{-1}}$")
+ax1.set_xlim(0, 600)
+ax1.set_ylim(1e-2, 2e1)
 ax1.set_xlabel("t (s)")
-ax1.set_ylabel("RMS edge displacement (km)")
-ax1.set_title("early (quasi-linear) phase")
+ax1.set_ylabel(r"ripple amplitude $|A_k|$ (km)")
+ax1.set_title(f"(a) seeded mode, λ = {result['perturb_wavelength']/1e3:.0f} km")
 ax1.legend(fontsize=8)
-ax1.grid(alpha=0.3)
 
-ax2.plot(t_arr, N / 1e3, "s-", color="crimson", ms=3, label="north edge")
-ax2.plot(t_arr, S / 1e3, "o-", color="steelblue", ms=3, label="south edge")
+ax2.plot(t_arr, diag["rmsN"] / 1e3, "s-", color=COLOR_N, ms=3, lw=2, label="north edge")
+ax2.plot(t_arr, diag["rmsS"] / 1e3, "o-", color=COLOR_S, ms=3, lw=2, label="south edge")
 ax2.set_xlabel("t (s)")
-ax2.set_ylabel("RMS edge displacement (km)")
-ax2.set_title("full evolution (incl. nonlinear stage)")
+ax2.set_ylabel("RMS edge roughness about mean (km)")
+ax2.set_title("(b) roughness, all scales (incl. nonlinear)")
 ax2.legend(fontsize=8)
-ax2.grid(alpha=0.3)
 
+ax3.plot(t_arr, (diag["meanN"] - patch_half_y) / 1e3, "s-", color=COLOR_N, ms=3, lw=2,
+         label="north edge")
+ax3.plot(t_arr, (diag["meanS"] + patch_half_y) / 1e3, "o-", color=COLOR_S, ms=3, lw=2,
+         label="south edge")
+ax3.set_xlabel("t (s)")
+ax3.set_ylabel("mean edge displacement (km, +north)")
+ax3.set_title("(c) bulk edge motion (not growth)")
+ax3.legend(fontsize=8)
+
+for ax in (ax1, ax2, ax3):
+    style(ax)
 fig.tight_layout()
 fig.savefig(os.path.join(RESULTS_DIR, "fig2_growth.png"), dpi=140, bbox_inches="tight")
 plt.close(fig)
 print("wrote fig2_growth.png")
-print(f"gamma_N = {gN:.5f} 1/s (e-fold {1/gN:.1f} s), gamma_S = {gS:.5f} 1/s (e-fold {1/gS:.1f} s)")
+print(f"gamma_N = {gN:+.5f} 1/s, gamma_S = {gS:+.5f} 1/s (fit t <= {FIT_T_MAX:.0f} s); "
+      f"linear theory (slab) gamma = {gamma_th:.5f} 1/s")
 
-# ---------------- Animation: lab frame, patch bodily drifts east with ExB ----------------
-t_last = snaps[-1][0]
-x_lab_max = (v_e0x * t_last + patch_half_x + 100e3) / 1e3
-x_lab_min = -(patch_half_x + 100e3) / 1e3
-
+# ---------------- Animation (lab frame) ----------------
 fig, ax = plt.subplots(figsize=(9.0, 4.8))
 t0, n_first, _ = snaps[0]
 im = ax.pcolormesh(grid.x / 1e3, grid.y / 1e3, (n_first - n0).T / dn, shading="auto",
-                    cmap="RdBu_r", vmin=-0.2, vmax=1.2)
-box, = ax.plot([], [], "k--", lw=0.6)
-ax.set_xlim(x_lab_min, x_lab_max)
-ax.set_ylim(grid.y.min() / 1e3, grid.y.max() / 1e3)
-ax.set_xlabel("x (km, east, lab frame)")
+                   cmap=DENSITY_CMAP, vmin=0.0, vmax=1.0)
+ax.axhline(patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
+ax.axhline(-patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
+ax.set_xlim(-xlim, xlim)
+ax.set_ylim(-ylim, ylim)
+ax.set_xlabel("x (km, east)")
 ax.set_ylabel("y (km, north)")
 ax.set_aspect("equal")
 title = ax.set_title("t = 0 s")
 fig.colorbar(im, ax=ax, shrink=0.8, label=r"$(n-n_0)/\Delta n$")
 
 
-def redraw(k):
-    # QuadMesh coordinates from pcolormesh can't be updated in place, so we
-    # remove the old mesh and draw a fresh one each frame at the shifted x.
-    global im
-    im.remove()
-    t, n, phi = snaps[k]
-    x_shift = grid.x / 1e3 + v_e0x * t / 1e3
-    im = ax.pcolormesh(x_shift, grid.y / 1e3, (n - n0).T / dn, shading="auto",
-                        cmap="RdBu_r", vmin=-0.2, vmax=1.2)
-    xlo, xhi, ylo, yhi = patch_box(t)
-    box.set_data([xlo, xhi, xhi, xlo, xlo], [ylo, ylo, yhi, yhi, ylo])
-    title.set_text(f"t = {t:.0f} s   (patch center: +{v_e0x*t/1e3:.0f} km east)")
-    return im, box, title
+def redraw(j):
+    t, n, phi = snaps[j]
+    im.set_array(((n - n0).T / dn).ravel())
+    title.set_text(f"t = {t:.0f} s  (lab frame)")
+    return im, title
 
 
 anim = FuncAnimation(fig, redraw, frames=len(snaps), interval=250, blit=False)

@@ -33,24 +33,18 @@ Current density  J = e n (v_i - v_e) = Sigma_P E_perp + Sigma_H (R E_perp)
     Sigma_P(x,y) = e n(x,y) * (a_i - a_e)      (Pedersen conductivity)
     Sigma_H(x,y) = e n(x,y) * (b_i - b_e)      (Hall conductivity)
 
-Current continuity div(J) = 0 with E_perp = E0 - grad(phi) reduces (the mixed second
-derivatives from the Hall term cancel identically) to the elliptic equation
+Current continuity div(J) = 0 with E_perp = E0 - grad(phi) is solved for the
+polarization potential phi with a face-centered, flux-conservative finite-volume
+discretization (9-point stencil; see build_and_solve_potential). An analytically
+reduced 5-point form was unstable when Sigma_H >> Sigma_P (NOTE.md section 3).
 
-    div(Sigma_P grad(phi)) + dSigma_H/dx * dphi/dy - dSigma_H/dy * dphi/dx
-        = E0y * ( dSigma_P/dy + dSigma_H/dx )
-
-which is solved on a 5-point stencil for the polarization potential phi(x,y).
-
-The plasma density is advected with the ION velocity (the standard choice for
-E-region gradient-drift theory, since the slow, weakly-magnetized ions set the
-cross-field drift of the density structure):
+The plasma density is advected with the ION velocity (equivalent to the electron
+continuity equation given div J = 0, and numerically much better behaved):
 
     dn/dt + div(n v_i) = 0,   v_i = M_i (E0 - grad(phi))
 
-We simulate in the frame co-moving with the *uniform* background ion drift
-v_i0 = M_i E0 (a pure Galilean shift of the advection equation), so only the
-polarization-driven perturbation velocity  dv_i = v_i - v_i0 = -M_i grad(phi)
-is used to advect n. This keeps the density patch centered in the domain.
+The frame of reference and time integration are chosen in run_gdi.run (default:
+lab frame, SSP-RK2). x may be periodic (Grid(..., periodic_x=True)).
 """
 
 import numpy as np
@@ -118,12 +112,19 @@ def print_parameter_summary():
 # Grid
 # ----------------------------------------------------------------------------
 class Grid:
-    def __init__(self, Lx, Ly, Nx, Ny):
+    """periodic_x=False: x nodes include both walls (phi=0 Dirichlet there).
+    periodic_x=True : x is periodic with period Lx (no x walls)."""
+    def __init__(self, Lx, Ly, Nx, Ny, periodic_x=False):
         self.Lx, self.Ly = Lx, Ly
         self.Nx, self.Ny = Nx, Ny
-        self.dx = Lx / (Nx - 1)
+        self.periodic_x = periodic_x
+        if periodic_x:
+            self.dx = Lx / Nx
+            self.x = -Lx / 2 + self.dx * np.arange(Nx)
+        else:
+            self.dx = Lx / (Nx - 1)
+            self.x = np.linspace(-Lx / 2, Lx / 2, Nx)
         self.dy = Ly / (Ny - 1)
-        self.x = np.linspace(-Lx / 2, Lx / 2, Nx)
         self.y = np.linspace(-Ly / 2, Ly / 2, Ny)
         self.X, self.Y = np.meshgrid(self.x, self.y, indexing="ij")  # shape (Nx, Ny)
 
@@ -157,10 +158,17 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
     Sigma_H = e_charge * n * Bc_coeff
 
     ID = np.arange(Nx * Ny).reshape(Nx, Ny)
+    periodic = getattr(grid, "periodic_x", False)
+
+    def at(arr, di, dj):
+        """Values of `arr` at offset (di,dj) from every active (unknown) point.
+        Active points: all interior points; with periodic x, every column."""
+        if periodic:
+            return np.roll(arr, -di, axis=0)[:, 1 + dj:Ny - 1 + dj]
+        return arr[1 + di:Nx - 1 + di, 1 + dj:Ny - 1 + dj]
 
     def nb(di, dj):
-        """ID array of the neighbor at offset (di,dj) for every interior point."""
-        return ID[1 + di:Nx - 1 + di, 1 + dj:Ny - 1 + dj]
+        return at(ID, di, dj)
 
     id00 = nb(0, 0)
     id_p0, id_m0 = nb(1, 0), nb(-1, 0)
@@ -173,14 +181,14 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
     def add(offset, arr):
         coef[offset] = coef.get(offset, 0.0) + arr
 
-    Sc = Sigma_P[1:-1, 1:-1]
-    Hc = Sigma_H[1:-1, 1:-1]
+    Sc = at(Sigma_P, 0, 0)
+    Hc = at(Sigma_H, 0, 0)
     const = np.zeros_like(Sc)  # accumulates the E0-driven constant part (-> moves to RHS)
 
     # ---------------- x-faces: i+1/2 and i-1/2 (contribute /dx) ----------------
     for sign, sgn_name in [(+1, "p"), (-1, "m")]:
-        SPf = 0.5 * (Sc + Sigma_P[1 + sign:Nx - 1 + sign, 1:-1])
-        SHf = 0.5 * (Hc + Sigma_H[1 + sign:Nx - 1 + sign, 1:-1])
+        SPf = 0.5 * (Sc + at(Sigma_P, sign, 0))
+        SHf = 0.5 * (Hc + at(Sigma_H, sign, 0))
         # Ex at this x-face: exact one-sided difference
         #   sign=+1 (i+1/2): Ex = E0x - (phi[i+1,j]-phi[i,j])/dx
         #   sign=-1 (i-1/2): Ex = E0x - (phi[i,j]-phi[i-1,j])/dx
@@ -201,8 +209,8 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
 
     # ---------------- y-faces: j+1/2 and j-1/2 (contribute /dy) ----------------
     for sign, sgn_name in [(+1, "p"), (-1, "m")]:
-        SPf = 0.5 * (Sc + Sigma_P[1:-1, 1 + sign:Ny - 1 + sign])
-        SHf = 0.5 * (Hc + Sigma_H[1:-1, 1 + sign:Ny - 1 + sign])
+        SPf = 0.5 * (Sc + at(Sigma_P, 0, sign))
+        SHf = 0.5 * (Hc + at(Sigma_H, 0, sign))
         s = sign
         w = s / dy
         # Jy_face = SPf*Ey_face - SHf*Ex_face
@@ -218,7 +226,7 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
         add((-1, s), +w * SHf * 0.5 * (-1.0 / (2 * dx)))
         const -= w * SHf * E0x
 
-    ID_c = ID[1:-1, 1:-1]
+    ID_c = nb(0, 0)
     rows_list, cols_list, vals_list = [], [], []
     for (di, dj), arr in coef.items():
         rows_list.append(ID_c.ravel())
@@ -234,7 +242,10 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
     # ---- boundary rows: Dirichlet phi = 0 (scale matched to interior for conditioning) ----
     diag_scale = np.mean(Sigma_P) * (1.0 / dx**2 + 1.0 / dy**2)
     boundary_mask = np.ones((Nx, Ny), dtype=bool)
-    boundary_mask[1:-1, 1:-1] = False
+    if periodic:
+        boundary_mask[:, 1:-1] = False
+    else:
+        boundary_mask[1:-1, 1:-1] = False
     bnd_ids = ID[boundary_mask]
     rows = np.concatenate([rows, bnd_ids])
     cols = np.concatenate([cols, bnd_ids])
@@ -248,7 +259,10 @@ def build_and_solve_potential(grid, n, A_coeff, Bc_coeff, E0_full):
 
 def efield_from_potential(grid, phi, E0_vec):
     dx, dy = grid.dx, grid.dy
-    dphidx = np.gradient(phi, dx, axis=0)
+    if getattr(grid, "periodic_x", False):
+        dphidx = (np.roll(phi, -1, axis=0) - np.roll(phi, 1, axis=0)) / (2 * dx)
+    else:
+        dphidx = np.gradient(phi, dx, axis=0)
     dphidy = np.gradient(phi, dy, axis=1)
     Ex = E0_vec[0] - dphidx
     Ey = E0_vec[1] - dphidy
@@ -274,31 +288,39 @@ def advect_step(grid, n, vx, vy, dt, D=0.0):
     smooth regions (numerical diffusion suppressed by an extra factor ~dx)
     while remaining monotonic (TVD) and unconditionally upwind-stable."""
     dx, dy = grid.dx, grid.dy
+    periodic = getattr(grid, "periodic_x", False)
 
-    dxm = (n[1:-1, :] - n[:-2, :]) / dx
-    dxp = (n[2:, :] - n[1:-1, :]) / dx
-    slope_x = np.zeros_like(n)
-    slope_x[1:-1, :] = _minmod(dxm, dxp)
+    # ---- x direction ----
+    if periodic:
+        nE = np.roll(n, -1, axis=0)
+        slope_x = _minmod((n - np.roll(n, 1, axis=0)) / dx, (nE - n) / dx)
+        nL_x = n + 0.5 * dx * slope_x                       # face i+1/2, all i
+        nR_x = nE - 0.5 * dx * np.roll(slope_x, -1, axis=0)
+        vx_face = 0.5 * (vx + np.roll(vx, -1, axis=0))
+        Fx = np.where(vx_face >= 0, vx_face * nL_x, vx_face * nR_x)
+        dndt = -(Fx - np.roll(Fx, 1, axis=0)) / dx
+    else:
+        dxm = (n[1:-1, :] - n[:-2, :]) / dx
+        dxp = (n[2:, :] - n[1:-1, :]) / dx
+        slope_x = np.zeros_like(n)
+        slope_x[1:-1, :] = _minmod(dxm, dxp)
+        # x-faces at i+1/2: left state from cell i, right state from cell i+1
+        nL_x = n[:-1, :] + 0.5 * dx * slope_x[:-1, :]
+        nR_x = n[1:, :] - 0.5 * dx * slope_x[1:, :]
+        vx_face = 0.5 * (vx[:-1, :] + vx[1:, :])
+        Fx = np.where(vx_face >= 0, vx_face * nL_x, vx_face * nR_x)
+        dndt = np.zeros_like(n)
+        dndt[1:-1, :] += -(Fx[1:, :] - Fx[:-1, :]) / dx
 
+    # ---- y direction ----
     dym = (n[:, 1:-1] - n[:, :-2]) / dy
     dyp = (n[:, 2:] - n[:, 1:-1]) / dy
     slope_y = np.zeros_like(n)
     slope_y[:, 1:-1] = _minmod(dym, dyp)
-
-    # x-faces at i+1/2: left state extrapolated from cell i, right state from cell i+1
-    nL_x = n[:-1, :] + 0.5 * dx * slope_x[:-1, :]
-    nR_x = n[1:, :] - 0.5 * dx * slope_x[1:, :]
-    vx_face = 0.5 * (vx[:-1, :] + vx[1:, :])
-    Fx = np.where(vx_face >= 0, vx_face * nL_x, vx_face * nR_x)
-
-    # y-faces at j+1/2
     nL_y = n[:, :-1] + 0.5 * dy * slope_y[:, :-1]
     nR_y = n[:, 1:] - 0.5 * dy * slope_y[:, 1:]
     vy_face = 0.5 * (vy[:, :-1] + vy[:, 1:])
     Fy = np.where(vy_face >= 0, vy_face * nL_y, vy_face * nR_y)
-
-    dndt = np.zeros_like(n)
-    dndt[1:-1, :] += -(Fx[1:, :] - Fx[:-1, :]) / dx
     dndt[:, 1:-1] += -(Fy[:, 1:] - Fy[:, :-1]) / dy
 
     if D > 0.0:
@@ -309,9 +331,10 @@ def advect_step(grid, n, vx, vy, dt, D=0.0):
         dndt += D * lap
 
     n_new = n + dt * dndt
-    # fixed background density at the domain boundary
-    n_new[0, :] = n[0, :]
-    n_new[-1, :] = n[-1, :]
+    # fixed background density at the (non-periodic) domain boundary
+    if not periodic:
+        n_new[0, :] = n[0, :]
+        n_new[-1, :] = n[-1, :]
     n_new[:, 0] = n[:, 0]
     n_new[:, -1] = n[:, -1]
     return n_new
