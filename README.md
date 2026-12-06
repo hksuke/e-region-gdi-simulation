@@ -1,226 +1,224 @@
-# E-region GDI simulation
+# E 領域 GDI シミュレーション
 
-A 2-D electrostatic fluid simulation of the **gradient-drift instability (GDI)** in
-the ionospheric E-region (~100 km altitude), demonstrating how a small ripple on
-the north/south boundary of a density-enhanced patch amplifies (or decays)
-depending on which edge it sits on.
+電離圏 E 領域(高度 ~100 km)における **gradient-drift instability (GDI)** の
+2 次元・静電・流体シミュレーション。密度増大パッチの南北境界に与えた微小な
+リップルが、どちらの境界にあるかによって増幅(または減衰)する様子を示す。
 
 <p align="center">
-  <img src="results/gdi_evolution.gif" width="560" alt="GDI evolution animation">
+  <img src="results/gdi_evolution.gif" width="560" alt="GDI の時間発展アニメーション">
 </p>
 
-## Physics setup
+## 物理設定
 
-Local Cartesian frame: `x` = east, `y` = north, `z` = up.
+局所直交座標系: $`x`$ = 東、$`y`$ = 北、$`z`$ = 上。
 
-- **B** is taken vertical and downward, `B = (0, 0, -B0)` — appropriate for the
-  high-latitude/auroral E-region where the field is nearly vertical (a "thin
-  shell" single-layer approximation; no field-aligned structure).
-- The background electric field points south, `E0 = (0, -E0y, 0)`.
-- At E-region altitudes **electrons are strongly magnetized**
-  (`Ω_e / ν_en ≈ 90`) and drift essentially at the `E×B` velocity (eastward,
-  ~200 m/s for `E0 = 10 mV/m`, `B0 = 50000 nT`), while **ions are only weakly
-  magnetized** (`Ω_i / ν_in ≈ 0.05`) and drift close to the collision-dominated
-  mobility limit, mostly along `E` (southward, ~20 m/s). The resulting Hall
-  current (carried by the electrons) is westward, consistent with this
-  geometry.
+- 磁場は鉛直下向き $`\mathbf{B} = (0, 0, -B_0)`$ とする。磁力線がほぼ鉛直な
+  高緯度・オーロラ帯の E 領域を想定した単層の薄層(thin shell)近似で、
+  沿磁力線方向の構造は扱わない。
+- 背景電場は南向き $`\mathbf{E}_0 = (0, -E_{0}, 0)`$。
+- E 領域の高度では**電子は強く磁化**しており($`\Omega_e/\nu_{en} \approx 90`$)、
+  ほぼ $`\mathbf{E}\times\mathbf{B}`$ 速度で東向きにドリフトする
+  ($`E_0 = 10`$ mV/m、$`B_0 = 50000`$ nT で ~200 m/s)。一方、**イオンは弱くしか
+  磁化しておらず**($`\Omega_i/\nu_{in} \approx 0.05`$)、衝突支配の移動度に近い
+  速度でほぼ $`\mathbf{E}`$ 方向(南向き、~20 m/s)にドリフトする。その結果、
+  電子が担う Hall 電流は西向きとなり、この配置と整合する。
 
-### Governing equations
+### 基礎方程式
 
-For each species `s` (ion/electron) the steady, linearized perpendicular
-momentum equation gives a constant 2×2 mobility tensor
-`M_s = a_s I + b_s R` (`R = [[0,1],[-1,0]]`), so that `v_s = M_s · E_perp`.
-The current density is
+各粒子種 $`s`$(イオン/電子)について、定常で線形な垂直方向の運動方程式から
+一定の 2×2 移動度テンソルが得られ、$`\mathbf{v}_s = \mathsf{M}_s \mathbf{E}_\perp`$ となる:
 
-```
-J = e n (v_i - v_e) = Σ_P E_perp + Σ_H (R E_perp)
-Σ_P(x,y) = e n(x,y) (a_i - a_e)     Pedersen conductivity
-Σ_H(x,y) = e n(x,y) (b_i - b_e)     Hall conductivity
+```math
+\mathsf{M}_s = a_s \mathsf{I} + b_s \mathsf{R}, \qquad
+\mathsf{R} = \begin{pmatrix} 0 & 1 \\ -1 & 0 \end{pmatrix}.
 ```
 
-Current continuity `∇·J = 0` (with `E_perp = E0 - ∇φ`) is solved for the
-polarization potential `φ(x,y)` on a face-centered, flux-conservative finite
-volume discretization (needed because `Σ_H` typically **dominates** `Σ_P` in
-the E-region, making the equation strongly convection-like — a naive
-central-difference/analytically-reduced scheme is numerically unstable here).
+電流密度は
 
-Density evolves under continuity, advected by the **ion** velocity response to
-the self-consistent field:
-
-```
-∂n/∂t + ∇·(n v_i) = 0,      v_i = M_i (E0 - ∇φ)
+```math
+\mathbf{J} = e n (\mathbf{v}_i - \mathbf{v}_e) = \Sigma_P \mathbf{E}_\perp + \Sigma_H \mathsf{R}\mathbf{E}_\perp,
+\qquad
+\Sigma_P = e n (a_i - a_e), \quad \Sigma_H = e n (b_i - b_e)
 ```
 
-advanced with a 2nd-order MUSCL (minmod-limited) finite-volume scheme and
-SSP-RK2 (Heun) time stepping, re-solving `φ` at each stage. (Forward Euler is
-unstable for these propagating modes — see `NOTE.md` §10.3.) The simulation runs
-in the **lab (neutral rest) frame**.
+で、$`\Sigma_P`$ は Pedersen 伝導度、$`\Sigma_H`$ は Hall 伝導度である。
 
-### Bulk motion of the patch
+電流連続の式 $`\nabla\cdot\mathbf{J} = 0`$($`\mathbf{E}_\perp = \mathbf{E}_0 - \nabla\phi`$)を
+分極電位 $`\phi(x,y)`$ について解く。離散化は面中心のフラックスに基づく保存形の
+有限体積法である。E 領域では $`\Sigma_H`$ が $`\Sigma_P`$ より**大きく**、方程式が
+強い移流型になるため、素朴な中心差分や解析的に簡約した式の離散化はここでは
+数値的に不安定になる。
 
-In this thin-layer model the patch does **not** drift with the background
-electron `E×B` velocity (~200 m/s). Because `Σ_H/Σ_P ≈ 15`, the dense patch
-polarizes and shields almost all of `E0` from its interior (`|E_in| ≈ 3 %` of
-`E0`; analytic for a circular patch, confirmed numerically), and a density
-structure moves at `U = β R E ≈ v_E×B(E_local)/(1+ψ)`. The patch therefore
-moves only a few m/s (mostly northward). Whether a real E-region patch
-`E×B`-drifts depends on field-line coupling to the F region / magnetosphere
-shorting out this polarization, which is outside a 2-D single-layer model.
-(Earlier versions added a rigid `v_E×B t` shift in the figures; that was
-inconsistent with the model and has been removed.)
+密度は連続の式に従い、自己無撞着な電場に対する**イオン**速度で移流される:
 
-An optional uniform **external Pedersen conductance** (`run(ext_ratio=...)`,
-in units of the background E-layer Pedersen conductivity) represents the F
-region / magnetosphere coupled along field lines. It shorts out the
-polarization and weakens GDI (growth almost vanishes for `ext_ratio ≳ 20`), but
-it does **not** make the patch `E×B`-drift: with strong shorting the density,
-which follows ion continuity, moves with the background ion drift (~11 m/s
-south).
-
-### Patch maintained by a moving precipitation source
-
-A patch made by auroral precipitation is not a free-floating plasma cloud. Its
-ionization source (precipitating electrons scattered by magnetospheric waves)
-convects with the magnetospheric `E×B` drift, while the E-region plasma itself
-stays collision-bound to the ions. `run(alpha_rec=..., source_velocity=...)`
-adds production and recombination:
-
-```
-∂n/∂t + ∇·(n v_i) = q(x - V t, y) - α n²,     q = α n_src²
+```math
+\frac{\partial n}{\partial t} + \nabla\cdot(n\mathbf{v}_i) = 0, \qquad
+\mathbf{v}_i = \mathsf{M}_i (\mathbf{E}_0 - \nabla\phi).
 ```
 
-`n_src` is the patch shape (plus background), so that the patch is in local
-chemical equilibrium; `V` defaults to `v_E×B` of `E0` (200 m/s east). The
-density **pattern** then moves with `V`, although the plasma moves with the
-ions: it is created at the leading (east) edge, flows west through the patch in
-the source frame and recombines behind it (`frame="source"` keeps the patch in
-the domain). Two consequences for GDI:
+空間は 2 次精度 MUSCL(minmod 制限子)の有限体積法、時間は SSP-RK2(Heun 法)で
+進め、各段で $`\phi`$ を解き直す(前進 Euler はこの伝播するモードに対して不安定。
+`NOTE.md` §10.3)。計算は**実験室系(中性大気の静止系)**で行う。
 
-- recombination damps perturbations at `2αn`: for `α ≈ 2-3×10⁻¹³ m³/s`
-  (100-110 km) growth at λ ≳ 10 km is suppressed and only a few-km scales grow;
-- each plasma element spends only `L_x/V` (~1000 s for a 200 km patch) inside the
-  source, which limits how much it can grow (convective amplification).
+### パッチ全体の移動
 
-Any initial ripple is erased in `~1/(αn)`, so structure must be seeded in the
-source (`source_ripple_amp`, a broadband ripple on the source edges). See
-`run_source.py`, `analyze_source.py` and `NOTE.md` §12.
+この薄層モデルでは、パッチは背景電子の $`\mathbf{E}\times\mathbf{B}`$ 速度(~200 m/s)では
+**動かない**。$`\Sigma_H/\Sigma_P \approx 15`$ のため、高密度パッチは分極して内部の
+$`\mathbf{E}_0`$ をほぼ遮蔽する(内部電場は $`E_0`$ の ~3 %。円形パッチの解析解で、
+数値でも確認)。密度構造は
 
-### Short-wavelength cutoff (subgrid model)
+```math
+\mathbf{U} = \beta \mathsf{R} \mathbf{E} \approx \frac{\mathbf{v}_{E\times B}(\mathbf{E}_\mathrm{local})}{1+\psi}
+```
 
-`run(lambda_cut=...)` adds an implicit hyperdiffusion `-D4 ∇⁴n`. `D4` is set
-from linear theory so that GDI is exactly marginal at `λ_c`: shorter scales
-are damped, and growth at `λ ≫ λ_c` is barely changed (−3 % at 10 km for
-`λ_c = 2 km`). With it, the nonlinear stage converges with resolution
-(`convergence_test.py`); without it, grid-scale structure keeps growing as the
-grid is refined. Resolve `λ_c` with at least about 8 cells.
+で動くので、パッチは数 m/s(主に北向き)しか動かない。実際の E 領域パッチが
+$`\mathbf{E}\times\mathbf{B}`$ ドリフトするかどうかは、磁力線でつながった F 領域・
+磁気圏がこの分極を短絡するかどうかで決まり、2 次元単層モデルの範囲外である
+(以前の版では図に剛体的な $`v_{E\times B}\,t`$ のシフトを加えていたが、モデルと
+矛盾するため削除した)。
 
-## Setup
+オプションの一様な**外部 Pedersen コンダクタンス**(`run(ext_ratio=...)`、背景 E 層の
+Pedersen 伝導度を単位とする)は、磁力線で結合した F 領域・磁気圏を表す。これは
+分極を短絡して GDI を弱める(`ext_ratio` ≳ 20 で成長はほぼ消える)が、
+パッチを $`\mathbf{E}\times\mathbf{B}`$ ドリフトさせることは**ない**。強く短絡されると、
+イオンの連続の式に従う密度は背景のイオンドリフト(南向き ~11 m/s)で動く。
 
-A 20 km (north-south) × 40 km (east-west) density-enhanced patch (smoothed
-tanh edges, 5 km wide) is initialized with a small sinusoidal ripple (1 km
-amplitude, 10 km wavelength) on **both** the north and south boundary, with
-the same amplitude. The simulation is then run self-consistently to see which
-edge amplifies and which decays.
+### 移動する降下電子の電離源で維持されるパッチ
 
-## Results
+オーロラ降下で作られるパッチは、自由に漂うプラズマ雲ではない。電離源
+(磁気圏の波動で散乱されて降り込む電子)は磁気圏の $`\mathbf{E}\times\mathbf{B}`$ ドリフトで
+移動するが、E 領域のプラズマ自体は衝突によりイオンに縛られている。
+`run(alpha_rec=..., source_velocity=...)` は生成と再結合を加える:
 
-Production run (`make_final_results.py`): 200 × 160 km domain, dx = 0.375 km,
-explicit cutoff `λ_c` = 3 km, lab frame, SSP-RK2, dt = 2 s, 2200 s.
+```math
+\frac{\partial n}{\partial t} + \nabla\cdot(n\mathbf{v}_i) = q(x - Vt,\, y) - \alpha n^2,
+\qquad q = \alpha n_\mathrm{src}^2 .
+```
 
-- **North edge**: GDI fingers grow out of the low-density skirt north of the
-  patch from t ≈ 100 s on. They are swept east and north, and by t ≈ 1000 s
-  the north side of the patch has broken up. The patch body erodes and drifts
-  north at a few m/s.
-- **South edge**: the ripple decays (1 km → 0.2 km by 600 s) and the edge stays
-  smooth. It is linearly stable.
-- **Growth-rate caveat**: the seeded-mode amplitude `|A_k|` barely grows in
-  the first ~300 s (panel a). This is explained by three effects together
-  (`finite_patch.py`, `NOTE.md` §14):
-  - Hall polarization at the patch ends weakens the driving field at the north
-    edge. A 40 km patch grows at about half the x-infinite-slab rate, even in
-    the linear regime.
-  - The hyperdiffusion of `λ_c = 3 km` subtracts ~5.5×10⁻³ s⁻¹ at λ = 10 km.
-  - The 1 km seed (edge width 5 km) is already nonlinear.
+$`n_\mathrm{src}`$ はパッチの形状(+ 背景)で、パッチが局所化学平衡になるように選ぶ。
+$`V`$ の既定値は $`\mathbf{E}_0`$ による $`v_{E\times B}`$(東向き 200 m/s)。このとき密度の
+**パターン**は $`V`$ で動くが、プラズマ自体はイオンとともに動く。プラズマは
+前縁(東端)で作られ、電離源の系ではパッチの中を西へ流れ、後方で再結合する
+(`frame="source"` でパッチを計算領域内に保つ)。GDI への影響は二つある:
 
-  The dotted slab-theory line in panel (a) is therefore only an upper bound.
+- 再結合は摂動を $`2\alpha n`$ の率で減衰させる。$`\alpha \approx 2\text{–}3\times10^{-13}\ \mathrm{m^3/s}`$
+  (高度 100–110 km)では $`\lambda \gtrsim 10`$ km の成長が抑えられ、数 km スケールだけが成長する。
+- 各プラズマ要素が電離源の中にいる時間は $`L_x/V`$(200 km のパッチで ~1000 s)に
+  限られ、その間に成長できる量が制限される(対流的増幅)。
 
-| ![Finite patch](results/finite/fig_finite.png) |
+初期のリップルは $`\sim 1/(\alpha n)`$ で消えるので、構造の種は電離源に与える
+(`source_ripple_amp`、電離源の縁の広帯域リップル)。`run_source.py`、
+`analyze_source.py`、`NOTE.md` §12 を参照。
+
+### 短波長カットオフ(サブグリッドモデル)
+
+`run(lambda_cut=...)` は陰的な超拡散項 $`-D_4\nabla^4 n`$ を加える。$`D_4`$ は線形理論で
+GDI が $`\lambda_c`$ でちょうど中立安定になるように決める。これより短いスケールは
+減衰し、$`\lambda \gg \lambda_c`$ での成長はほとんど変わらない($`\lambda_c = 2`$ km のとき
+10 km で −3 %)。これを入れると非線形段階が解像度に対して収束する
+(`convergence_test.py`)。入れないと、格子を細かくするほど格子スケールの構造が
+成長し続ける。$`\lambda_c`$ は少なくとも 8 セル程度で解像すること。
+
+## 設定
+
+南北 20 km × 東西 40 km の密度増大パッチ(幅 5 km の tanh で平滑化した縁)を置き、
+北端と南端の**両方**に同じ振幅の小さな正弦波リップル(振幅 1 km、波長 10 km)を
+与える。これを自己無撞着に時間発展させ、どちらの境界が増幅しどちらが減衰するかを見る。
+
+## 結果
+
+本番計算(`make_final_results.py`): 計算領域 200 × 160 km、$`\Delta x = 0.375`$ km、
+明示的カットオフ $`\lambda_c = 3`$ km、実験室系、SSP-RK2、$`\Delta t = 2`$ s、2200 s。
+
+- **北端**: $`t \approx 100`$ s 以降、パッチ北側の低密度の裾から GDI のフィンガーが成長する。
+  フィンガーは東・北へ流され、$`t \approx 1000`$ s までにパッチの北側は崩壊する。
+  パッチ本体は侵食されながら北へ数 m/s で移動する。
+- **南端**: リップルは減衰し(600 s で 1 km → 0.2 km)、境界は滑らかなまま。線形安定である。
+- **成長率についての注意**: 種を与えたモードの振幅 $`\lvert A_k \rvert`$ は最初の ~300 s では
+  ほとんど成長しない(パネル a)。これは次の三つの効果の組み合わせで説明できる
+  (`finite_patch.py`、`NOTE.md` §14):
+  - パッチの東西端での Hall 分極が北端の駆動電場を弱める。40 km のパッチは、線形段階でも
+    $`x`$ 方向に無限のスラブの約半分の率でしか成長しない。
+  - $`\lambda_c = 3`$ km の超拡散が $`\lambda = 10`$ km で約 $`5.5\times10^{-3}\ \mathrm{s^{-1}}`$ を差し引く。
+  - 1 km の種(エッジ幅 5 km)はすでに非線形である。
+
+  したがって、パネル (a) の点線(スラブ理論)は上限の目安にすぎない。
+
+| ![有限長パッチ](results/finite/fig_finite.png) |
 |:--:|
-| Linear growth (10 m seed, no cutoff) vs. patch length: finite patches grow slower than the slab because of Hall polarization at their ends; slab theory using the patch's own `Ey(y)` reproduces the trend. |
+| 線形成長率(種 10 m、カットオフなし)のパッチ長依存性: 有限長のパッチは両端の Hall 分極のためスラブより成長が遅い。パッチ自身の $`E_y(y)`$ を使ったスラブ理論がこの傾向を再現する。 |
 
-| ![Density snapshots](results/fig1_snapshots.png) |
+| ![密度スナップショット](results/fig1_snapshots.png) |
 |:--:|
-| Density evolution in the lab frame (black: low, white: high density): fingers grow from the north edge; the south edge stays smooth. Animation: `results/gdi_evolution.mp4` / `.gif`. |
+| 実験室系での密度の時間発展(黒: 低密度、白: 高密度)。北端からフィンガーが成長し、南端は滑らかなまま。アニメーション: `results/gdi_evolution.mp4` / `.gif`。 |
 
-| ![Growth curves](results/fig2_growth.png) |
+| ![成長曲線](results/fig2_growth.png) |
 |:--:|
-| (a) seeded-mode amplitude of the 0.5 contour, (b) total edge roughness, (c) bulk edge motion (shaded: 0.5 contour broken up). |
+| (a) 0.5 等値線の種モード振幅、(b) 境界全体の粗さ、(c) 境界の平均的な移動(網掛け: 0.5 等値線が崩壊した後)。 |
 
-### Source-driven patch (moving precipitation source + recombination)
+### 電離源で駆動されるパッチ(移動する降下電子の電離源 + 再結合)
 
-`run_source.py` (defaults: the same 40 × 20 km patch, dx = 0.375 km,
-`λ_c` = 3 km, 160 × 120 km domain, source frame, source moving east at
-200 m/s, t = 1200 s):
+`run_source.py`(既定: 同じ 40 × 20 km のパッチ、$`\Delta x = 0.375`$ km、
+$`\lambda_c = 3`$ km、計算領域 160 × 120 km、電離源の系、電離源は東へ 200 m/s で移動、
+$`t = 1200`$ s):
 
-- The plasma patch is longer than the source: plasma created under the
-  source survives for `~1/(αn)` (100–500 s for `α = 10⁻¹³`) while the source moves
-  on, leaving a wake that extends tens of km to the west.
-- GDI fingers grow on the north side of the patch and its wake for both
-  `α = 1×10⁻¹³` and `2.5×10⁻¹³ m³/s`; the south side stays smooth.
-- Animations: `results/source40/anim_a*.mp4` / `.gif`.
+- プラズマのパッチは電離源より長くなる。電離源の下で作られたプラズマは
+  $`\sim 1/(\alpha n)`$($`\alpha = 10^{-13}`$ で 100–500 s)生き残り、その間に電離源は先へ進むので、
+  西へ数十 km 伸びる後流ができる。
+- $`\alpha = 1\times10^{-13}`$、$`2.5\times10^{-13}\ \mathrm{m^3/s}`$ のどちらでも、パッチと後流の北側に
+  GDI のフィンガーが成長する。南側は滑らかなまま。
+- アニメーション: `results/source40/anim_a*.mp4` / `.gif`。
 
-| ![North edge, source-driven](results/source40/fig_source_zoom.png) |
+| ![電離源駆動パッチの北端](results/source40/fig_source_zoom.png) |
 |:--:|
-| North edge of the source-driven patch at t = 1200 s (source frame). |
+| $`t = 1200`$ s における電離源駆動パッチの北端(電離源の系)。 |
 
-### What sets the finger scale
+### フィンガーのスケールを決めるもの
 
-`finger_scale.py` runs an x-periodic strip through the north edge. The
-finger wavelength is set mainly by the **cutoff**: it is about 2–3 `λ_c`
-(`λ_c` = 1, 1.5, 2, 3, 5 km → 1.9, 4.5, 6.0, 8.9, 12.1 km). Recombination
-shortens it somewhat (`α` = 0 → 5×10⁻¹³: 10.3 → 5.5 km at `λ_c` = 3 km). It is
-nearly independent of resolution at fixed `λ_c`, of the edge width, of the
-seed spectrum and amplitude, and of the source speed. Linear growth keeps
-increasing toward short wavelengths down to sub-km scales, so this model has
-no physical scale selection between the ambipolar-diffusion scale (~100 m)
-and `λ_c`. The finger scale in these runs is therefore a property of the
-subgrid cutoff, not a physical prediction (`NOTE.md` §13).
+`finger_scale.py` は北端を含む $`x`$ 周期の帯で計算する。フィンガーの波長は主に
+**カットオフ**で決まり、およそ $`2\text{–}3\,\lambda_c`$ である
+($`\lambda_c`$ = 1, 1.5, 2, 3, 5 km → 1.9, 4.5, 6.0, 8.9, 12.1 km)。再結合でやや短くなる
+($`\lambda_c = 3`$ km で $`\alpha`$ = 0 → $`5\times10^{-13}`$ のとき 10.3 → 5.5 km)。
+$`\lambda_c`$ を固定すれば、解像度、エッジ幅、種のスペクトルと振幅、電離源の速度には
+ほとんど依存しない。線形成長率は 1 km 未満のスケールまで短波長ほど大きくなり続けるので、
+このモデルには両極性拡散のスケール(~100 m)と $`\lambda_c`$ の間に物理的なスケール選択がない。
+したがって、これらの計算のフィンガーのスケールはサブグリッドカットオフの性質であり、
+物理的な予言ではない(`NOTE.md` §13)。
 
-## Files
+## ファイル
 
-| File | Purpose |
+| ファイル | 内容 |
 |---|---|
-| `gdi_simulation.py` | Core physics: plasma parameters, mobility tensors, the potential solver, and the MUSCL advection scheme. |
-| `run_gdi.py` | Simulation driver: initial condition, time-stepping loop, edge-growth diagnostics. |
-| `make_final_results.py` | Runs a production simulation and pickles the result to `results/`. |
-| `make_figures.py` | Loads the pickle and produces the snapshot panel, growth-rate plot, and animation in `results/`. |
-| `linear_theory.py` | Nonlocal linear eigenvalue / initial-value solver for exactly the same model equations (x-uniform equilibrium). |
-| `verify_linear.py` | Linear-regime test of the 2-D code (x-periodic slab) against `linear_theory.py`. |
-| `convergence_test.py` | Nonlinear-stage resolution convergence test with/without the short-wavelength cutoff. |
-| `run_source.py` | Patch maintained by an `E×B`-convecting precipitation source with recombination (source frame). |
-| `analyze_source.py` | Snapshots, edge-displacement-vs-x diagnostics and animations for `run_source.py` output. |
-| `finite_patch.py` / `plot_finite.py` | Linear growth of finite-length patches vs. the x-infinite slab (Hall polarization at the patch ends). |
-| `finger_scale.py` | Parameter scan (x-periodic strip) of the finger scale vs cutoff, recombination, edge width, seed and resolution. |
+| `gdi_simulation.py` | 物理の中核: プラズマパラメータ、移動度テンソル、電位ソルバー、MUSCL 移流スキーム。 |
+| `run_gdi.py` | シミュレーションのドライバー: 初期条件、時間発展ループ、境界の成長の診断。 |
+| `make_final_results.py` | 本番計算を実行し、結果を `results/` に pickle で保存する。 |
+| `make_figures.py` | pickle を読み、`results/` にスナップショット、成長率の図、アニメーションを作る。 |
+| `linear_theory.py` | 全く同じモデル方程式に対する非局所線形固有値問題・初期値問題のソルバー($`x`$ 一様な平衡)。 |
+| `verify_linear.py` | 2 次元コードの線形段階を `linear_theory.py` と比較する試験($`x`$ 周期スラブ)。 |
+| `convergence_test.py` | 短波長カットオフの有無による非線形段階の解像度収束試験。 |
+| `run_source.py` | $`\mathbf{E}\times\mathbf{B}`$ で移動する降下電子の電離源と再結合で維持されるパッチ(電離源の系)。 |
+| `analyze_source.py` | `run_source.py` の出力のスナップショット、$`x`$ ごとの境界変位の診断、アニメーション。 |
+| `finite_patch.py` / `plot_finite.py` | 有限長パッチと $`x`$ 無限スラブの線形成長率の比較(パッチ端の Hall 分極)。 |
+| `finger_scale.py` | フィンガーのスケールのパラメータ走査($`x`$ 周期の帯): カットオフ、再結合、エッジ幅、種、解像度。 |
 
-## Running it
+## 実行方法
 
 ```bash
 pip install -r requirements.txt
-python make_final_results.py   # ~1 h; writes results/gdi_final_result.pkl
-python make_figures.py         # writes results/fig1_snapshots.png, fig2_growth.png, gdi_evolution.mp4/.gif
+python make_final_results.py   # 約 1 時間。results/gdi_final_result.pkl を出力
+python make_figures.py         # results/fig1_snapshots.png, fig2_growth.png, gdi_evolution.mp4/.gif を出力
 ```
 
-All physical parameters (E0, B0, collision frequencies, patch size, ripple
-wavelength/amplitude, grid resolution, diffusion coefficient) are adjustable
-at the top of `gdi_simulation.py` / as arguments to `run_gdi.run(...)`.
+物理パラメータ($`E_0`$、$`B_0`$、衝突周波数、パッチの大きさ、リップルの波長・振幅、
+格子解像度、拡散係数)はすべて `gdi_simulation.py` の先頭、または `run_gdi.run(...)` の
+引数で変更できる。
 
-## Caveats
+## 注意点
 
-This is a first-look, single-layer (thin shell) 2-D model: no field-aligned
-structure, chemistry only as a single effective recombination coefficient
-(optional), and representative (not event-specific)
-E-region collision frequencies. In this model the GDI growth rate levels off at
-~0.1 s⁻¹ for λ ≲ 3 km and has no physical short-wavelength cutoff at resolvable
-scales: the physical (ambipolar) cutoff is ~100 m. Use `lambda_cut` (a subgrid
-model) for nonlinear runs. The production run uses `λ_c` = 3 km, and the
-finger scale it produces is set by that cutoff. See `NOTE.md` §10–11.
+これは単層(薄層)の 2 次元モデルによる最初の検討である。沿磁力線方向の構造はなく、
+化学は単一の実効再結合係数のみ(オプション)、E 領域の衝突周波数は代表値
+(特定のイベントに基づくものではない)である。このモデルの GDI 成長率は
+$`\lambda \lesssim 3`$ km で約 $`0.1\ \mathrm{s^{-1}}`$ に頭打ちになり、解像可能なスケールに物理的な
+短波長カットオフがない(物理的な両極性拡散によるカットオフは ~100 m)。非線形計算には
+`lambda_cut`(サブグリッドモデル)を使うこと。本番計算は $`\lambda_c = 3`$ km を使っており、
+そこで得られるフィンガーのスケールはこのカットオフで決まっている。`NOTE.md` §10–11 を参照。
