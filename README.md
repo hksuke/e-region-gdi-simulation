@@ -6,7 +6,7 @@ the north/south boundary of a density-enhanced patch amplifies (or decays)
 depending on which edge it sits on.
 
 <p align="center">
-  <img src="results/gdi_evolution.gif" width="640" alt="GDI evolution animation">
+  <img src="results/gdi_evolution.gif" width="560" alt="GDI evolution animation">
 </p>
 
 ## Physics setup
@@ -116,56 +116,67 @@ grid is refined. Resolve `λ_c` with at least about 8 cells.
 
 ## Setup
 
-A 100 km (north-south) × 200 km (east-west) density-enhanced patch (smoothed
-tanh edges) is initialized with a small sinusoidal ripple (1 km amplitude,
-10 km wavelength) on **both** the north and south boundary, with the same
-amplitude. The simulation is then run self-consistently to see which edge
-amplifies and which decays.
+A 20 km (north-south) × 40 km (east-west) density-enhanced patch (smoothed
+tanh edges, 5 km wide) is initialized with a small sinusoidal ripple (1 km
+amplitude, 10 km wavelength) on **both** the north and south boundary, with
+the same amplitude. The simulation is then run self-consistently to see which
+edge amplifies and which decays.
 
 ## Results
 
-Production run: 450 × 360 km domain, dx = 1.5 km, lab frame, SSP-RK2, dt = 2 s.
-Growth is measured by `|A_k|`, the Fourier amplitude of the edge displacement
-at the seeded 10 km wavenumber (bulk edge motion excluded).
+Production run (`make_final_results.py`): 200 × 160 km domain, dx = 0.375 km,
+explicit cutoff `λ_c` = 3 km, lab frame, SSP-RK2, dt = 2 s, 2200 s.
 
-- **North edge**: the ripple grows (`γ ≈ 3.8×10⁻³ s⁻¹` over the first 200 s),
-  saturates at ~2.4 km by t ≈ 300 s, and sheds small-scale structure northward.
-- **South edge**: the ripple decays (`γ ≈ −5.3×10⁻³ s⁻¹`, 1 km → 0.02 km). It is
-  linearly stable: the linear theory of this model has no unstable mode there.
-  Its later roughening comes from the patch's south side eroding northward
-  (mean edge motion ~6 m/s, panel c), not from growth of the seeded ripple.
-- **Quantitative caveat**: the nonlocal linear theory of the same model
-  (`linear_theory.py`) gives `γ = 2.25×10⁻² s⁻¹` for this configuration. The 2-D
-  code converges to it with resolution (`verify_linear.py`), but at dx = 1.5 km
-  numerical diffusion reduces the growth roughly sixfold. Read the production run
-  qualitatively: which edge is unstable is correct, the rates are not. Resolving
-  λ = 10 km to ~20 % needs dx ≲ 0.25 km (`NOTE.md` §10.2).
+- **North edge**: GDI fingers grow out of the low-density skirt north of the
+  patch from t ≈ 100 s on. They are swept east and north, and by t ≈ 1000 s
+  the north side of the patch has broken up. The patch body erodes and drifts
+  north at a few m/s.
+- **South edge**: the ripple decays (1 km → 0.2 km by 600 s) and the edge stays
+  smooth. It is linearly stable.
+- **Growth-rate caveat**: the 0.5-contour ripple amplitude `|A_k|` barely grows
+  (panel a), because the instability develops on the outer skirt rather than
+  on the 0.5 contour. The linear initial-value solution for an x-infinite slab
+  with the same cross-section grows much faster. That reference does not
+  account for the patch being only four wavelengths long, so it is not a
+  quantitative prediction for this patch (`NOTE.md` §13).
 
 | ![Density snapshots](results/fig1_snapshots.png) |
 |:--:|
-| Density evolution in the lab frame: north-edge ripples grow and shed structure; the south edge stays smooth. |
+| Density evolution in the lab frame (black: low, white: high density): fingers grow from the north edge; the south edge stays smooth. Animation: `results/gdi_evolution.mp4` / `.gif`. |
 
 | ![Growth curves](results/fig2_growth.png) |
 |:--:|
-| (a) seeded-mode amplitude vs. linear theory, (b) total edge roughness, (c) bulk edge motion. |
+| (a) seeded-mode amplitude of the 0.5 contour, (b) total edge roughness, (c) bulk edge motion (shaded: 0.5 contour broken up). |
 
 ### Source-driven patch (moving precipitation source + recombination)
 
-High-resolution runs (`run_source.py`: dx = 0.375 km, `λ_c` = 3 km, 300 × 240 km,
-source frame, source moving east at 200 m/s, t = 1200 s):
+`run_source.py` (defaults: the same 40 × 20 km patch, dx = 0.375 km,
+`λ_c` = 3 km, 160 × 120 km domain, source frame, source moving east at
+200 m/s, t = 1200 s):
 
-- GDI fingers grow on the **north** edge for both `α = 1×10⁻¹³` and
-  `2.5×10⁻¹³ m³/s`, and extend 20–30 km north into the low-density side. There,
-  recombination damping (`2αn`) is weak and `E` is not shielded. The south edge
-  stays smooth.
-- The fingers move east at only 40–65 m/s in the lab frame, so they slip west
-  through the patch at ~150 m/s. They saturate within ~200–400 s, a few tens of km
-  behind the leading (east) edge.
-- At dx = 1.5 km nothing grows: the unstable wavelengths are not resolved.
+- The plasma patch is longer than the source: plasma created under the
+  source survives for `~1/(αn)` (100–500 s for `α = 10⁻¹³`) while the source moves
+  on, leaving a wake that extends tens of km to the west.
+- GDI fingers grow on the north side of the patch and its wake for both
+  `α = 1×10⁻¹³` and `2.5×10⁻¹³ m³/s`; the south side stays smooth.
+- Animations: `results/source40/anim_a*.mp4` / `.gif`.
 
-| ![North edge, source-driven](results/source/fig_source_hr_zoom.png) |
+| ![North edge, source-driven](results/source40/fig_source_zoom.png) |
 |:--:|
 | North edge of the source-driven patch at t = 1200 s (source frame). |
+
+### What sets the finger scale
+
+`finger_scale.py` runs an x-periodic strip through the north edge. The
+finger wavelength is set mainly by the **cutoff**: it is about 2–3 `λ_c`
+(`λ_c` = 1, 1.5, 2, 3, 5 km → 1.9, 4.5, 6.0, 8.9, 12.1 km). Recombination
+shortens it somewhat (`α` = 0 → 5×10⁻¹³: 10.3 → 5.5 km at `λ_c` = 3 km). It is
+nearly independent of resolution at fixed `λ_c`, of the edge width, of the
+seed spectrum and amplitude, and of the source speed. Linear growth keeps
+increasing toward short wavelengths down to sub-km scales, so this model has
+no physical scale selection between the ambipolar-diffusion scale (~100 m)
+and `λ_c`. The finger scale in these runs is therefore a property of the
+subgrid cutoff, not a physical prediction (`NOTE.md` §13).
 
 ## Files
 
@@ -179,14 +190,15 @@ source frame, source moving east at 200 m/s, t = 1200 s):
 | `verify_linear.py` | Linear-regime test of the 2-D code (x-periodic slab) against `linear_theory.py`. |
 | `convergence_test.py` | Nonlinear-stage resolution convergence test with/without the short-wavelength cutoff. |
 | `run_source.py` | Patch maintained by an `E×B`-convecting precipitation source with recombination (source frame). |
-| `analyze_source.py` | Snapshots and edge-displacement-vs-x diagnostics for `run_source.py` output. |
+| `analyze_source.py` | Snapshots, edge-displacement-vs-x diagnostics and animations for `run_source.py` output. |
+| `finger_scale.py` | Parameter scan (x-periodic strip) of the finger scale vs cutoff, recombination, edge width, seed and resolution. |
 
 ## Running it
 
 ```bash
 pip install -r requirements.txt
-python make_final_results.py   # ~15 min; writes results/gdi_final_result.pkl
-python make_figures.py         # writes results/fig1_snapshots.png, fig2_growth.png, gdi_evolution.gif
+python make_final_results.py   # ~1 h; writes results/gdi_final_result.pkl
+python make_figures.py         # writes results/fig1_snapshots.png, fig2_growth.png, gdi_evolution.mp4/.gif
 ```
 
 All physical parameters (E0, B0, collision frequencies, patch size, ripple
@@ -201,5 +213,5 @@ structure, chemistry only as a single effective recombination coefficient
 E-region collision frequencies. In this model the GDI growth rate levels off at
 ~0.1 s⁻¹ for λ ≲ 3 km and has no physical short-wavelength cutoff at resolvable
 scales: the physical (ambipolar) cutoff is ~100 m. Use `lambda_cut` (a subgrid
-model) for nonlinear runs. The production run shown above uses dx = 1.5 km and
-no cutoff, so its nonlinear stage is grid-dependent. See `NOTE.md` §10–11.
+model) for nonlinear runs. The production run uses `λ_c` = 3 km, and the
+finger scale it produces is set by that cutoff. See `NOTE.md` §10–11.

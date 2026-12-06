@@ -17,15 +17,15 @@ def main():
     # Lab (neutral) frame, SSP-RK2 time stepping, ion-velocity advection.
     # No bulk ExB translation is added anywhere: in this thin-layer model the
     # Hall-dominated patch polarizes and is nearly stationary (NOTE.md 10.4).
-    # dx = 1.5 km under-resolves the 10 km ripple growth (NOTE.md 10.2):
-    # growth rates here are lower bounds, qualitative only.
+    # Patch 40 km (E-W) x 20 km (N-S). dx = 0.375 km with the explicit
+    # short-wavelength cutoff lambda_c = 3 km (8 cells; NOTE.md 11.2).
     t0 = time.time()
     result = run.run(
-        Nx=301, Ny=241, Lx=450e3, Ly=360e3,
-        total_time=2200.0, snapshot_dt=100.0,
+        Nx=533, Ny=427, Lx=200e3, Ly=160e3,
+        total_time=2200.0, snapshot_dt=20.0,
         D_diff=6.0, cfl=0.4, dt_max=2.0,
-        patch_half_x=100e3, patch_half_y=50e3,
-        frame="lab", integrator="rk2",
+        patch_half_x=20e3, patch_half_y=10e3,
+        frame="lab", integrator="rk2", lambda_cut=3e3,
     )
     print("total wall time:", time.time() - t0)
 

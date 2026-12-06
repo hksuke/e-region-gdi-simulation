@@ -75,7 +75,7 @@ def run_case(dx, integrator, dt_max, D=0.0, lam=10e3, Ly=200e3, half=50e3, w=5e3
                 ts=ts, aN=aN, aS=aS, drift=np.array(drift), amp=amp)
 
 
-def theory_ivp(ts, lam=10e3, Ly=200e3, half=50e3, w=5e3, D=0.0, amp=1e-4,
+def theory_ivp(ts, lam=10e3, Ly=200e3, half=50e3, w=5e3, D=0.0, D4=0.0, amp=1e-4,
                n0=2e10, dn=8e10, Ny=1201):
     """Linear initial-value solution of the same model for the same initial
     displacement (both edges displaced by amp*sin(kx)). Returns the north/south
@@ -84,7 +84,7 @@ def theory_ivp(ts, lam=10e3, Ly=200e3, half=50e3, w=5e3, D=0.0, amp=1e-4,
     y = np.linspace(-Ly / 2, Ly / 2, Ny)
     n, dndy = lt.slab_profile(y, n0, dn, w, half)
     k = 2 * np.pi / lam
-    s, V, _ = lt.growth_spectrum(y, n, dndy, k, D=D)
+    s, V, _ = lt.growth_spectrum(y, n, dndy, k, D=D, D4=D4)
     # displacement eta*sin(kx) of the whole profile -> e^{ikx} coefficient i*eta*n'/2
     c0 = np.linalg.solve(V, 1j * amp * dndy[1:-1] / 2)
     yi = y[1:-1]

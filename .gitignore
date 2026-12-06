@@ -6,3 +6,6 @@ __pycache__/
 # large regenerable intermediate simulation state (run make_final_results.py to recreate)
 results/*.pkl
 results/source/*.pkl
+results/source40/*.pkl
+results/finger/*.npz
+results/finger/*.log

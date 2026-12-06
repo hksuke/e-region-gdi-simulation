@@ -135,9 +135,15 @@ def hyperdiffusion_for_cutoff(y, n, dndy, lambda_cut, D=0.0, s_ext=0.0, Ey=None,
     return hi
 
 
-def edge_window(n0, dn, w, half, Ly, lo=20e3, hi=80e3, dy=50.0, s_ext=0.0):
+def edge_window(n0, dn, w, half, Ly, lo=None, hi=None, dy=50.0, s_ext=0.0):
     """Slab profile restricted to a window around the NORTH edge, with the
-    equilibrium Ey taken from the full domain [-Ly/2, Ly/2]."""
+    equilibrium Ey taken from the full domain [-Ly/2, Ly/2].
+    Default window: [half - min(30 km, half), half + 30 km] (i.e. never
+    reaching into the south half of a narrow slab)."""
+    if lo is None:
+        lo = half - min(30e3, half)
+    if hi is None:
+        hi = half + 30e3
     yf = np.linspace(-Ly / 2, Ly / 2, 20001)
     nf, _ = slab_profile(yf, n0, dn, w, half)
     Eyf = equilibrium_Ey(yf, nf, gdi.E0_vec[1], s_ext)

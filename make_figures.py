@@ -17,8 +17,17 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.animation import FuncAnimation, PillowWriter
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.animation import FuncAnimation, PillowWriter, FFMpegWriter
+
+# Arial (Helvetica fallback) for all text, including math
+plt.rcParams.update({
+    "font.family": "sans-serif",
+    "font.sans-serif": ["Arial", "Helvetica"],
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "Arial",
+    "mathtext.it": "Arial:italic",
+    "mathtext.bf": "Arial:bold",
+})
 
 import linear_theory as lt
 
@@ -27,8 +36,8 @@ RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results"
 COLOR_N = "#2a78d6"   # categorical slot 1 (north edge)
 COLOR_S = "#eb6834"   # categorical slot 2 (south edge)
 INK2 = "#5f5e5a"      # secondary ink for reference lines
-DENSITY_CMAP = LinearSegmentedColormap.from_list(
-    "seq_blue", ["#ffffff", "#cde2fb", "#86b6ef", "#3987e5", "#256abf", "#184f95", "#0d366b"])
+GUIDE = "#eb6834"     # guide lines drawn on the black/white density maps
+DENSITY_CMAP = "gray"   # low density black, high density white
 
 FIT_T_MAX = 200.0     # s, end of the quasi-linear fit window
 
@@ -54,8 +63,22 @@ def style(ax):
 # ---------------- linear-theory reference (x-uniform slab, same edges/domain) ----
 y_th = np.linspace(grid.y[0], grid.y[-1], 1201)
 n_th, dndy_th = lt.slab_profile(y_th, n0, dn, result["edge_width"], patch_half_y)
-s_th, _, _ = lt.most_unstable(y_th, n_th, dndy_th, k, D=result["D_diff"])
+s_th, _, _ = lt.most_unstable(y_th, n_th, dndy_th, k, D=result["D_diff"], D4=result.get("D4", 0.0))
 gamma_th = s_th.real
+# linear initial-value solution for the same seed on an x-infinite slab
+import verify_linear as vl
+t_ivp = np.linspace(0, FIT_T_MAX, 41)
+ivpN, _ = vl.theory_ivp(t_ivp, lam=result["perturb_wavelength"], Ly=grid.Ly, half=patch_half_y,
+                        w=result["edge_width"], D=result["D_diff"], D4=result.get("D4", 0.0),
+                        amp=result["perturb_amp"], n0=n0, dn=dn, Ny=801)
+
+# edge diagnostics are meaningless once the 0.5 contour breaks up: mask them
+bad = ((np.abs(diag["meanN"] - patch_half_y) > 0.5 * patch_half_y)
+       | (np.abs(diag["meanS"] + patch_half_y) > 0.5 * patch_half_y)
+       | (diag["rmsN"] > 0.5 * patch_half_y) | (diag["rmsS"] > 0.5 * patch_half_y))
+if bad.any():
+    bad[np.argmax(bad):] = True
+diag = {key: (np.where(bad, np.nan, v) if key != "t" else v) for key, v in diag.items()}
 
 # ---------------- growth-rate fit of |A_k| (quasi-linear phase) ----------------
 mask = t_arr <= FIT_T_MAX
@@ -74,12 +97,12 @@ for ax, j in zip(axes.flat, idxs):
     t, n, phi = snaps[j]
     im = ax.pcolormesh(grid.x / 1e3, grid.y / 1e3, (n - n0).T / dn, shading="auto",
                        cmap=DENSITY_CMAP, vmin=0.0, vmax=1.0, rasterized=True)
-    ax.axhline(patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
-    ax.axhline(-patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
+    ax.axhline(patch_half_y / 1e3, color=GUIDE, lw=0.6, ls="--")
+    ax.axhline(-patch_half_y / 1e3, color=GUIDE, lw=0.6, ls="--")
     ax.set_xlim(-xlim, xlim)
     ax.set_ylim(-ylim, ylim)
     ax.set_aspect("equal")
-    ax.text(0.01, 0.97, f"t = {t:.0f} s", transform=ax.transAxes, va="top", fontsize=9)
+    ax.text(0.01, 0.97, f"t = {t:.0f} s", transform=ax.transAxes, va="top", fontsize=9, color="white")
 for ax in axes[:, 0]:
     ax.set_ylabel("y (km, north)")
 for ax in axes[-1, :]:
@@ -100,8 +123,8 @@ ax1.semilogy(tt, np.exp(np.polyval(pN, tt)) / 1e3, "--", color=COLOR_N, lw=1,
              label=rf"fit N: $\gamma$={gN*1e3:+.1f}$\times10^{{-3}}$ s$^{{-1}}$")
 ax1.semilogy(tt, np.exp(np.polyval(pS, tt)) / 1e3, "--", color=COLOR_S, lw=1,
              label=rf"fit S: $\gamma$={gS*1e3:+.1f}$\times10^{{-3}}$ s$^{{-1}}$")
-ax1.semilogy(tt, diag["ampN"][0] / 1e3 * np.exp(gamma_th * tt), ":", color=INK2, lw=1.5,
-             label=rf"linear theory: $\gamma$={gamma_th*1e3:.1f}$\times10^{{-3}}$ s$^{{-1}}$")
+ax1.semilogy(t_ivp, diag["ampN"][0] / 1e3 * ivpN / ivpN[0], ":", color=INK2, lw=1.5,
+             label="linear theory, x-infinite slab (IVP)")
 ax1.set_xlim(0, 600)
 ax1.set_ylim(1e-2, 2e1)
 ax1.set_xlabel("t (s)")
@@ -123,6 +146,11 @@ ax3.plot(t_arr, (diag["meanS"] + patch_half_y) / 1e3, "o-", color=COLOR_S, ms=3,
 ax3.set_xlabel("t (s)")
 ax3.set_ylabel("mean edge displacement (km, +north)")
 ax3.set_title("(c) bulk edge motion (not growth)")
+for ax in (ax2, ax3):
+    if bad.any():
+        ax.axvspan(t_arr[np.argmax(bad)], t_arr[-1], color=INK2, alpha=0.12, lw=0)
+        ax.text(t_arr[np.argmax(bad)], 0.97, " edge broken up", transform=ax.get_xaxis_transform(),
+                va="top", fontsize=8, color=INK2)
 ax3.legend(fontsize=8)
 
 for ax in (ax1, ax2, ax3):
@@ -139,25 +167,28 @@ fig, ax = plt.subplots(figsize=(9.0, 4.8))
 t0, n_first, _ = snaps[0]
 im = ax.pcolormesh(grid.x / 1e3, grid.y / 1e3, (n_first - n0).T / dn, shading="auto",
                    cmap=DENSITY_CMAP, vmin=0.0, vmax=1.0)
-ax.axhline(patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
-ax.axhline(-patch_half_y / 1e3, color=INK2, lw=0.5, ls="--")
+ax.axhline(patch_half_y / 1e3, color=GUIDE, lw=0.6, ls="--")
+ax.axhline(-patch_half_y / 1e3, color=GUIDE, lw=0.6, ls="--")
 ax.set_xlim(-xlim, xlim)
 ax.set_ylim(-ylim, ylim)
 ax.set_xlabel("x (km, east)")
 ax.set_ylabel("y (km, north)")
 ax.set_aspect("equal")
-title = ax.set_title("t = 0 s")
+title = ax.set_title("Density, lab frame")
+tlabel = ax.text(0.02, 0.96, "t = 0 s", transform=ax.transAxes, va="top", ha="left",
+                 fontsize=14, color="white", bbox=dict(boxstyle="round,pad=0.3", fc="black", ec="white", lw=0.6, alpha=0.75))
 fig.colorbar(im, ax=ax, shrink=0.8, label=r"$(n-n_0)/\Delta n$")
 
 
 def redraw(j):
     t, n, phi = snaps[j]
     im.set_array(((n - n0).T / dn).ravel())
-    title.set_text(f"t = {t:.0f} s  (lab frame)")
-    return im, title
+    tlabel.set_text(f"t = {t:4.0f} s")
+    return im, tlabel
 
 
-anim = FuncAnimation(fig, redraw, frames=len(snaps), interval=250, blit=False)
-anim.save(os.path.join(RESULTS_DIR, "gdi_evolution.gif"), writer=PillowWriter(fps=4))
+anim = FuncAnimation(fig, redraw, frames=len(snaps), interval=125, blit=False)
+anim.save(os.path.join(RESULTS_DIR, "gdi_evolution.gif"), writer=PillowWriter(fps=8))
+anim.save(os.path.join(RESULTS_DIR, "gdi_evolution.mp4"), writer=FFMpegWriter(fps=8, bitrate=3000), dpi=120)
 plt.close(fig)
-print("wrote gdi_evolution.gif")
+print("wrote gdi_evolution.gif, gdi_evolution.mp4")
