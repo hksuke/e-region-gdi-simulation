@@ -133,12 +133,20 @@ explicit cutoff `λ_c` = 3 km, lab frame, SSP-RK2, dt = 2 s, 2200 s.
   north at a few m/s.
 - **South edge**: the ripple decays (1 km → 0.2 km by 600 s) and the edge stays
   smooth. It is linearly stable.
-- **Growth-rate caveat**: the 0.5-contour ripple amplitude `|A_k|` barely grows
-  (panel a), because the instability develops on the outer skirt rather than
-  on the 0.5 contour. The linear initial-value solution for an x-infinite slab
-  with the same cross-section grows much faster. That reference does not
-  account for the patch being only four wavelengths long, so it is not a
-  quantitative prediction for this patch (`NOTE.md` §13).
+- **Growth-rate caveat**: the seeded-mode amplitude `|A_k|` barely grows in
+  the first ~300 s (panel a). This is explained by three effects together
+  (`finite_patch.py`, `NOTE.md` §14):
+  - Hall polarization at the patch ends weakens the driving field at the north
+    edge. A 40 km patch grows at about half the x-infinite-slab rate, even in
+    the linear regime.
+  - The hyperdiffusion of `λ_c = 3 km` subtracts ~5.5×10⁻³ s⁻¹ at λ = 10 km.
+  - The 1 km seed (edge width 5 km) is already nonlinear.
+
+  The dotted slab-theory line in panel (a) is therefore only an upper bound.
+
+| ![Finite patch](results/finite/fig_finite.png) |
+|:--:|
+| Linear growth (10 m seed, no cutoff) vs. patch length: finite patches grow slower than the slab because of Hall polarization at their ends; slab theory using the patch's own `Ey(y)` reproduces the trend. |
 
 | ![Density snapshots](results/fig1_snapshots.png) |
 |:--:|
@@ -191,6 +199,7 @@ subgrid cutoff, not a physical prediction (`NOTE.md` §13).
 | `convergence_test.py` | Nonlinear-stage resolution convergence test with/without the short-wavelength cutoff. |
 | `run_source.py` | Patch maintained by an `E×B`-convecting precipitation source with recombination (source frame). |
 | `analyze_source.py` | Snapshots, edge-displacement-vs-x diagnostics and animations for `run_source.py` output. |
+| `finite_patch.py` / `plot_finite.py` | Linear growth of finite-length patches vs. the x-infinite slab (Hall polarization at the patch ends). |
 | `finger_scale.py` | Parameter scan (x-periodic strip) of the finger scale vs cutoff, recombination, edge width, seed and resolution. |
 
 ## Running it

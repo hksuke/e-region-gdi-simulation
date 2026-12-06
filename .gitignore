@@ -9,3 +9,4 @@ results/source/*.pkl
 results/source40/*.pkl
 results/finger/*.npz
 results/finger/*.log
+results/finite/*.npz
